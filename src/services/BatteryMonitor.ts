@@ -224,7 +224,7 @@ export async function syncNativeSettings(): Promise<void> {
   NativeModules.NativeSettings?.setQuietHours(quietHours.start, quietHours.end);
   NativeModules.NativeSettings?.setMonitoringEnabled(monitoring);
   NativeModules.NativeSettings?.scheduleQuietHours();
-  if (monitoring) {
+  if (monitoring || fullChargeAlert) {
     NativeModules.NativeSettings?.startMonitoring();
   } else {
     NativeModules.NativeSettings?.stopMonitoring();

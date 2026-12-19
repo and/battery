@@ -3,141 +3,81 @@ package com.anddev.batteryalert
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.SharedPreferences
-import android.os.BatteryManager
 import android.text.format.DateFormat
 import androidx.core.app.NotificationCompat
 import java.util.Date
-// Alerts once per charging session when the battery reaches 100% while plugged in.
-// Alarm outside quiet hours; low-importance notification only during quiet hours.
+import com.anddev.batteryalert.NativeBatteryMonitorService.Companion as Monitor
+
 object FullChargeNotifier {
     private const val QUIET_CHANNEL_ID = "battery-full-charge-quiet"
-    // Channel used by 1.5.0 for the sounding notification; replaced by the alarm.
-    private const val LEGACY_CHANNEL_ID = "battery-full-charge"
     private const val NOTIF_ID = 9003
+    const val TARGET = "charge_target"
 
-    /** Returns true while the full-charge alarm owns NativeAlarmService. */
+    fun target(prefs: SharedPreferences) = chargeTarget(prefs.getInt(TARGET, 100))
+
+    /** A dismissed or silent alert stays acknowledged until unplugged or retargeted. */
     fun update(context: Context, prefs: SharedPreferences, pct: Int, plugged: Boolean): Boolean {
-        if (!plugged) {
-            reset(context, prefs)
-            return false
-        }
-        if (prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)) {
-            if (shouldPlayFullChargeAlarm(prefs)) {
-                NativeAlarmService.start(context, NativeAlarmService.KIND_FULL)
-                return true
+        val active = prefs.getBoolean(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
+        val notified = prefs.getBoolean(Monitor.KEY_FULL_CHARGE_NOTIFIED, false)
+        val action = chargeAction(
+            prefs.getBoolean(Monitor.KEY_FULL_CHARGE_ALERT_ENABLED, false), plugged,
+            pct, target(prefs), notified, active, QuietHours.isInQuietHours(prefs),
+        )
+        when (action) {
+            ChargeAction.RESET -> cancel(context)
+            ChargeAction.WAIT -> if (active) cancel(context)
+            ChargeAction.RING, ChargeAction.QUIET -> {
+                val ring = action == ChargeAction.RING
+                if (!notified || active != ring) {
+                    val edit = prefs.edit()
+                        .putBoolean(Monitor.KEY_FULL_CHARGE_NOTIFIED, true)
+                        .putBoolean(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE, ring)
+                    if (!notified) edit.putLong(Monitor.KEY_FULL_CHARGE_REACHED_AT_MS, System.currentTimeMillis())
+                    edit.apply()
+                }
+                if (ring) {
+                    NativeAlarmService.start(context, NativeAlarmService.KIND_FULL)
+                    return true
+                }
+                showQuietNotification(context, prefs, pct)
             }
-            prefs.edit()
-                .putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
-                .apply()
-            NativeAlarmService.stop(context)
         }
-        val enabled = prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALERT_ENABLED, false)
-        val notified = prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_NOTIFIED, false)
-        if (!enabled || pct < 100 || notified) return false
-
-        markReached100(prefs)
-        if (shouldPlayFullChargeAlarm(prefs)) {
-            prefs.edit()
-                .putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, true)
-                .apply()
-            NativeAlarmService.start(context, NativeAlarmService.KIND_FULL)
-            return true
-        }
-        showFullChargeNotification(context)
         return false
     }
 
-    private fun shouldPlayFullChargeAlarm(prefs: SharedPreferences): Boolean {
-        return prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALERT_ENABLED, false) &&
-            !QuietHours.isInQuietHours(prefs)
-    }
-
-    /** Stops any full-charge alert and re-arms it for the next charging session. */
     fun cancel(context: Context) {
-        reset(context, context.getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE))
-    }
-
-    /**
-     * When the user turns on full-charge alarm in settings while already at 100% plugged in,
-     * start the alarm immediately (same idea as enabling low-battery monitoring while below threshold).
-     */
-    fun applyUserEnabledAlarm(context: Context) {
-        val prefs = context.getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALERT_ENABLED, false)) return
-        if (!shouldPlayFullChargeAlarm(prefs)) return
-        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
-        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-        if (level < 0) return
-        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-        val pct = if (scale > 0) (level * 100) / scale else return
-        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL
-        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-        if (pct < 100 || !plugged || !charging) return
-        markReached100(prefs)
-        prefs.edit()
-            .putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, true)
-            .apply()
-        NativeAlarmService.start(context, NativeAlarmService.KIND_FULL)
-    }
-
-    private fun reset(context: Context, prefs: SharedPreferences) {
-        val notified = prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_NOTIFIED, false)
-        val alarmActive = prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
-        if (!notified && !alarmActive) return
-        if (alarmActive) NativeAlarmService.stop(context)
+        val prefs = context.getSharedPreferences(Monitor.PREFS_NAME, Context.MODE_PRIVATE)
+        val active = prefs.getBoolean(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
+        if (!active && !prefs.getBoolean(Monitor.KEY_FULL_CHARGE_NOTIFIED, false)) return
+        if (active) NativeAlarmService.stop(context)
         context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
-        prefs.edit()
-            .putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_NOTIFIED, false)
-            .putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
-            .remove(NativeBatteryMonitorService.KEY_FULL_CHARGE_REACHED_AT_MS)
-            .apply()
-    }
-
-    fun markReached100(prefs: SharedPreferences) {
-        prefs.edit()
-            .putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_NOTIFIED, true)
-            .putLong(
-                NativeBatteryMonitorService.KEY_FULL_CHARGE_REACHED_AT_MS,
-                System.currentTimeMillis(),
-            )
-            .apply()
+        prefs.edit().remove(Monitor.KEY_FULL_CHARGE_NOTIFIED)
+            .remove(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE)
+            .remove(Monitor.KEY_FULL_CHARGE_REACHED_AT_MS).apply()
     }
 
     fun fullChargeNotificationBody(context: Context, prefs: SharedPreferences): String {
-        val reachedAt = prefs.getLong(NativeBatteryMonitorService.KEY_FULL_CHARGE_REACHED_AT_MS, 0L)
-        if (reachedAt <= 0L) {
-            return "Battery is at 100%. You can unplug your charger."
-        }
+        val reachedAt = prefs.getLong(Monitor.KEY_FULL_CHARGE_REACHED_AT_MS, System.currentTimeMillis())
         val time = DateFormat.getTimeFormat(context).format(Date(reachedAt))
-        return "Reached 100% at $time. You can unplug your charger."
+        return "Reached ${target(prefs)}% at $time."
     }
 
-    private fun showFullChargeNotification(context: Context) {
+    private fun showQuietNotification(context: Context, prefs: SharedPreferences, pct: Int) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
-        if (nm.getNotificationChannel(QUIET_CHANNEL_ID) == null) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(
-                NotificationChannel(QUIET_CHANNEL_ID, "Full Charge", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Silent notice when the battery reaches 100% while charging"
-                }
+                NotificationChannel(QUIET_CHANNEL_ID, "Charge target", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        val prefs = context.getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
-        val notification = NotificationCompat.Builder(context, QUIET_CHANNEL_ID)
+        nm.notify(NOTIF_ID, NotificationCompat.Builder(context, QUIET_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_battery_monitor)
-            .setContentTitle("Battery Fully Charged")
+            .setContentTitle("$pct%, ready to unplug")
             .setContentText(fullChargeNotificationBody(context, prefs))
-            .setWhen(prefs.getLong(NativeBatteryMonitorService.KEY_FULL_CHARGE_REACHED_AT_MS, System.currentTimeMillis()))
-            .setShowWhen(true)
-            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(true)
             .setAutoCancel(true)
             .setContentIntent(openAppPendingIntent(context))
-            .build()
-        nm.notify(NOTIF_ID, notification)
+            .build())
     }
 }

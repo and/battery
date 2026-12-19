@@ -1,5 +1,9 @@
 package com.anddev.batteryalert
 
+import android.app.AlarmManager
+import android.app.KeyguardManager
+import android.graphics.Color
+import android.os.Build
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,6 +15,7 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
 class NativeAlarmService : Service() {
@@ -20,82 +25,67 @@ class NativeAlarmService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var fullChargeNextRunnable: Runnable? = null
     private var fullChargeEscalationStep = 0
+    private var chimeWakeLock: PowerManager.WakeLock? = null
+    private var stopWatching: (() -> Unit)? = null
+    private var output: AlertOutput? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         if (intent?.action == ACTION_DISMISS) {
-            if (intent.getStringExtra(EXTRA_KIND) == KIND_FULL) {
-                prefs().edit().putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false).apply()
-            }
-            stopSelf()
+            respond(this, intent.getStringExtra(EXTRA_KIND) == KIND_FULL)
             return START_NOT_STICKY
         }
         val kind = intent?.getStringExtra(EXTRA_KIND)
             ?: if (prefs().getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)) KIND_FULL else KIND_LOW
-        val kindChanged = activeKind != kind
-        activeKind = kind
+        if (activeKind != kind) {
+            stopAllAlertFeedback()
+            activeKind = kind
+            output = null
+        }
+        AlarmPreviewPlayer.alarmActive = true
+        AlarmPreviewPlayer.stop()
         ensureChannel()
         startForeground(NOTIF_ID, buildNotification(kind))
-        val shouldStartPlayback = when {
-            kindChanged -> true
-            kind == KIND_LOW -> player?.isPlaying != true
-            kind == KIND_FULL -> !fullChargeAlarmInProgress()
-            else -> false
+        if (stopWatching == null) {
+            stopWatching = RingerAlertBehavior.watch(this, ::applyOutputForCurrentKind)
         }
-        if (shouldStartPlayback) {
-            startAlarmPlayback(kind)
-        }
+        applyOutputForCurrentKind()
         return START_STICKY
     }
 
-    private fun fullChargeAlarmInProgress(): Boolean {
-        if (activeKind != KIND_FULL) return false
-        if (player?.isPlaying == true) return true
-        return fullChargeNextRunnable != null
-    }
-
-    private fun alarmRawRes(kind: String): Int =
-        if (kind == KIND_FULL) R.raw.alarm_full else R.raw.alarm
-
-    private fun startAlarmPlayback(kind: String) {
-        releasePlayer()
-        cancelFullChargeSchedule()
-        if (kind == KIND_FULL) {
+    /** Reconcile sound/vibration with ringer mode without restarting the foreground service. */
+    private fun applyOutputForCurrentKind() {
+        val next = RingerAlertBehavior.getOutput(this)
+        // Battery broadcasts and the initial sticky ringer broadcast can repeat.
+        if (next == output) return
+        stopAllAlertFeedback()
+        output = next
+        setLowBatteryAlarmActive(activeKind == KIND_LOW)
+        if (activeKind == KIND_FULL) {
             fullChargeEscalationStep = 0
             playFullChargeChimeOnce()
-        } else {
-            playLowBatteryLoop()
+        } else when (next) {
+            AlertOutput.SOUND -> playSound(loop = true)
+            AlertOutput.VIBRATION -> AlarmVibrator.startRepeating(this)
+            AlertOutput.SILENT -> Unit
         }
-    }
-
-    /** Low battery: continuous loop. Full charge: chime with exponentially growing gaps between plays. */
-    private fun playLowBatteryLoop() {
-        val mp = createPreparedPlayer(KIND_LOW, loop = true) ?: return
-        player = mp
-        setLowBatteryAlarmActive(true)
-        mp.start()
     }
 
     private fun playFullChargeChimeOnce() {
-        if (activeKind != KIND_FULL) return
-        val mp = createPreparedPlayer(KIND_FULL, loop = false) ?: return
-        player = mp
-        setLowBatteryAlarmActive(false)
-        mp.setOnCompletionListener {
-            if (activeKind != KIND_FULL) return@setOnCompletionListener
-            releasePlayer()
-            scheduleNextFullChargeChime()
+        when (output) {
+            AlertOutput.SOUND -> playSound(loop = false)
+            AlertOutput.VIBRATION -> {
+                AlarmVibrator.pulse(this)
+                scheduleNextFullChargeChime()
+            }
+            else -> Unit
         }
-        mp.start()
     }
 
     private fun scheduleNextFullChargeChime() {
         if (activeKind != KIND_FULL) return
         val gapMs = fullChargeGapMs(fullChargeEscalationStep)
         fullChargeEscalationStep++
+        acquireChimeWakeLock(gapMs + 10_000L)
         val runnable = Runnable {
             fullChargeNextRunnable = null
             playFullChargeChimeOnce()
@@ -104,12 +94,35 @@ class NativeAlarmService : Service() {
         handler.postDelayed(runnable, gapMs)
     }
 
+    private fun acquireChimeWakeLock(timeoutMs: Long) {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        val wl = chimeWakeLock ?: pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "BatteryAlert:FullChargeChime",
+        ).apply {
+            setReferenceCounted(false)
+            chimeWakeLock = this
+        }
+        try {
+            wl.acquire(timeoutMs)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Unable to acquire chime wake lock", e)
+        }
+    }
+
+    private fun releaseChimeWakeLock() {
+        try {
+            chimeWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun fullChargeGapMs(step: Int): Long {
         val scaled = FULL_CHARGE_INITIAL_GAP_MS * Math.pow(FULL_CHARGE_GAP_MULTIPLIER, step.toDouble())
         return scaled.toLong().coerceAtMost(FULL_CHARGE_MAX_GAP_MS)
     }
 
-    private fun createPreparedPlayer(kind: String, loop: Boolean): MediaPlayer? {
+    private fun playSound(loop: Boolean) {
         val mp = MediaPlayer()
         try {
             mp.setAudioAttributes(
@@ -118,27 +131,33 @@ class NativeAlarmService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
-            resources.openRawResourceFd(alarmRawRes(kind)).use { afd ->
+            resources.openRawResourceFd(if (loop) R.raw.alarm else R.raw.alarm_full).use { afd ->
                 mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             }
             mp.isLooping = loop
-            mp.setVolume(1f, 1f)
             mp.prepare()
-            return mp
-        } catch (e: Exception) {
-            android.util.Log.e(TAG, "Failed to prepare alarm playback", e)
-            mp.release()
-            setLowBatteryAlarmActive(false)
-            if (kind == KIND_LOW) {
-                stopSelf()
+            player = mp
+            if (!loop) {
+                mp.setOnCompletionListener {
+                    if (player === it) {
+                        releasePlayer()
+                        scheduleNextFullChargeChime()
+                    }
+                }
             }
-            return null
+            mp.start()
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "Failed to play alarm", e)
+            player = null
+            mp.release()
+            output = null // Retry on the next battery broadcast.
         }
     }
 
     private fun cancelFullChargeSchedule() {
         fullChargeNextRunnable?.let { handler.removeCallbacks(it) }
         fullChargeNextRunnable = null
+        releaseChimeWakeLock()
     }
 
     private fun releasePlayer() {
@@ -152,6 +171,12 @@ class NativeAlarmService : Service() {
         }
     }
 
+    private fun stopAllAlertFeedback() {
+        releasePlayer()
+        cancelFullChargeSchedule()
+        if (output == AlertOutput.VIBRATION) AlarmVibrator.stop(this)
+    }
+
     private fun setLowBatteryAlarmActive(active: Boolean) {
         prefs().edit()
             .putBoolean(NativeBatteryMonitorService.KEY_LOW_BATTERY_ALARM_ACTIVE, active)
@@ -160,32 +185,35 @@ class NativeAlarmService : Service() {
 
     private fun buildNotification(kind: String): android.app.Notification {
         val full = kind == KIND_FULL
+        val level = NativeBatteryMonitorService.readBatteryPercent(this) ?: 0
+        val body = if (full) FullChargeNotifier.fullChargeNotificationBody(this, prefs())
+            else listOfNotNull(NativeBatteryMonitorService.forecast?.estimate?.range, "Rings until you plug in.").joinToString(". ")
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_battery_monitor)
-            .setContentTitle(if (full) "Battery Fully Charged" else "Low Battery Warning")
-            .setContentText(
-                if (full) {
-                    FullChargeNotifier.fullChargeNotificationBody(this, prefs())
-                } else {
-                    "Battery is critically low. Please plug in your charger."
-                }
-            )
+            .setContentTitle(if (full) "$level%, unplug it" else "$level%, plug in now")
+            .setContentText(body)
+            .setColor(Color.parseColor(if (full) "#FFD33E" else "#FF6943"))
+            .setColorized(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
-            .setAutoCancel(false)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setContentIntent(openAppPendingIntent(this))
-        if (full) {
-            val reachedAt = prefs().getLong(
-                NativeBatteryMonitorService.KEY_FULL_CHARGE_REACHED_AT_MS,
-                System.currentTimeMillis(),
-            )
-            builder
-                .setWhen(reachedAt)
-                .setShowWhen(true)
-                .addAction(0, "Dismiss", dismissIntent(kind))
-                .setDeleteIntent(dismissIntent(kind))
+            .addAction(0, if (full) "Dismiss" else "Snooze 5 min", dismissIntent(kind))
+        if (full) builder.setDeleteIntent(dismissIntent(kind))
+        val nm = getSystemService(NotificationManager::class.java)
+        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+            !getSystemService(android.os.PowerManager::class.java).isInteractive
+        if (locked && (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent())) {
+            val screen = Intent(this, AlarmActivity::class.java)
+                .putExtra(EXTRA_KIND, kind)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            builder.setFullScreenIntent(PendingIntent.getActivity(
+                this, 17, screen, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ), true)
         }
         return builder.build()
     }
@@ -193,29 +221,35 @@ class NativeAlarmService : Service() {
     private fun prefs() = getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun dismissIntent(kind: String): PendingIntent {
-        val intent = Intent(this, NativeAlarmService::class.java).apply {
+        val intent = Intent(this, BatteryAlertReceiver::class.java).apply {
             action = ACTION_DISMISS
             putExtra(EXTRA_KIND, kind)
         }
-        return PendingIntent.getService(
-            this, 0, intent,
+        return PendingIntent.getBroadcast(
+            this, if (kind == KIND_FULL) 1 else 2, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 
     private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < 26) return
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Battery Alert", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(CHANNEL_ID, "Battery Alert", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                }
             )
         }
     }
 
     override fun onDestroy() {
-        cancelFullChargeSchedule()
+        sendBroadcast(Intent(AlarmActivity.CLOSED).setPackage(packageName))
+        AlarmPreviewPlayer.alarmActive = false
+        stopWatching?.invoke()
         fullChargeEscalationStep = 0
-        releasePlayer()
+        stopAllAlertFeedback()
         setLowBatteryAlarmActive(false)
         super.onDestroy()
     }
@@ -224,11 +258,10 @@ class NativeAlarmService : Service() {
 
     companion object {
         private const val TAG = "NativeAlarmService"
-        private const val CHANNEL_ID = "battery-alert-channel"
+        private const val CHANNEL_ID = "battery-alert-feedback-v2"
         const val NOTIF_ID = 9002
-        private const val ACTION_STOP = "com.anddev.batteryalert.STOP_ALARM"
-        private const val ACTION_DISMISS = "com.anddev.batteryalert.DISMISS_ALARM"
-        private const val EXTRA_KIND = "kind"
+        internal const val ACTION_DISMISS = "com.anddev.batteryalert.DISMISS_ALARM"
+        internal const val EXTRA_KIND = "kind"
         const val KIND_LOW = "low"
         const val KIND_FULL = "full"
 
@@ -237,16 +270,47 @@ class NativeAlarmService : Service() {
         private const val FULL_CHARGE_MAX_GAP_MS = 300_000L // 5 minutes
         private const val FULL_CHARGE_GAP_MULTIPLIER = 2.0
 
+        fun respond(context: Context, full: Boolean) {
+            val prefs = context.getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
+            if (full) {
+                if (!prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)) return
+                prefs.edit().putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false).apply()
+            } else {
+                if (!prefs.getBoolean(NativeBatteryMonitorService.KEY_LOW_BATTERY_ALARM_ACTIVE, false)) return
+                val until = System.currentTimeMillis() + 300_000
+                prefs.edit().putLong(NativeBatteryMonitorService.KEY_SNOOZE_UNTIL, until).apply()
+                val pi = PendingIntent.getBroadcast(context, 7103,
+                    Intent(context, QuietHoursAlarmReceiver::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                val am = context.getSystemService(AlarmManager::class.java)
+                if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, pi)
+                    // Keep the foreground process precise when Android batches wakeups.
+                    val app = context.applicationContext
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (prefs.getLong(NativeBatteryMonitorService.KEY_SNOOZE_UNTIL, 0) == until)
+                            NativeBatteryMonitorService.recheck(app)
+                    }, 300_000)
+                }
+            }
+            stop(context)
+        }
+
         fun start(context: Context, kind: String = KIND_LOW) {
-            context.startForegroundService(
-                Intent(context, NativeAlarmService::class.java).putExtra(EXTRA_KIND, kind)
-            )
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, NativeAlarmService::class.java).putExtra(EXTRA_KIND, kind),
+                )
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Unable to start alarm service", e)
+            }
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, NativeAlarmService::class.java).apply {
-                action = ACTION_STOP
-            })
+            context.stopService(Intent(context, NativeAlarmService::class.java))
         }
     }
 }

@@ -21,9 +21,12 @@ export async function getThreshold(): Promise<number> {
   return value != null ? parseInt(value, 10) : DEFAULT_THRESHOLD;
 }
 
-export async function setThreshold(threshold: number): Promise<void> {
+export async function setThreshold(
+  threshold: number,
+  sync = true,
+): Promise<void> {
   await AsyncStorage.setItem(THRESHOLD_KEY, threshold.toString());
-  if (Platform.OS === 'android') {
+  if (sync && Platform.OS === 'android') {
     NativeModules.NativeSettings?.setThreshold(threshold);
   }
 }
@@ -53,12 +56,15 @@ export async function getFullChargeAlertEnabled(): Promise<boolean> {
   return true;
 }
 
-export async function setFullChargeAlertEnabled(enabled: boolean): Promise<void> {
+export async function setFullChargeAlertEnabled(
+  enabled: boolean,
+  sync = true,
+): Promise<void> {
   await Promise.all([
     AsyncStorage.setItem(FULL_CHARGE_ALERT_KEY, enabled.toString()),
     AsyncStorage.setItem(FULL_CHARGE_USE_ALARM_KEY, enabled.toString()),
   ]);
-  if (Platform.OS === 'android') {
+  if (sync && Platform.OS === 'android') {
     NativeModules.NativeSettings?.setFullChargeAlertEnabled(enabled);
   }
 }
@@ -79,12 +85,15 @@ export async function getQuietHours(): Promise<QuietHours> {
   };
 }
 
-export async function setQuietHours({start, end}: QuietHours): Promise<void> {
+export async function setQuietHours(
+  {start, end}: QuietHours,
+  sync = true,
+): Promise<void> {
   await Promise.all([
     AsyncStorage.setItem(QUIET_START_KEY, start.toString()),
     AsyncStorage.setItem(QUIET_END_KEY, end.toString()),
   ]);
-  if (Platform.OS === 'android') {
+  if (sync && Platform.OS === 'android') {
     NativeModules.NativeSettings?.setQuietHours(start, end);
   }
 }
@@ -114,4 +123,44 @@ export async function getNothingBgAsked(): Promise<boolean> {
 
 export async function setNothingBgAsked(): Promise<void> {
   await AsyncStorage.setItem(NOTHING_BG_ASKED_KEY, 'true');
+}
+
+const SETUP_KEY = '@onboarding';
+const DRAFT_TARGET = '@onboarding_charge_level';
+
+export async function needsSetup(): Promise<boolean> {
+  const state = await AsyncStorage.getItem(SETUP_KEY);
+  if (state !== null) return state === 'started';
+  // A partial setup also writes these values. Mark it before the first save.
+  const keys = [
+    THRESHOLD_KEY,
+    MONITORING_KEY,
+    FULL_CHARGE_ALERT_KEY,
+    QUIET_START_KEY,
+    QUIET_END_KEY,
+    NOTHING_BG_ASKED_KEY,
+    BATTERY_OPT_ASKED_KEY,
+    STATUS_ICON_KEY,
+  ];
+  const previous = (await AsyncStorage.multiGet(keys)).some(
+    ([, value]) => value !== null,
+  );
+  const existing =
+    previous || (await NativeModules.NativeSettings?.hasSavedSettings?.());
+  await AsyncStorage.setItem(SETUP_KEY, existing ? 'done' : 'started');
+  return !existing;
+}
+
+export async function draftTarget() {
+  return Number((await AsyncStorage.getItem(DRAFT_TARGET)) ?? 100);
+}
+
+export async function saveDraftTarget(target: number) {
+  await AsyncStorage.setItem(DRAFT_TARGET, String(target));
+}
+
+export async function finishSetup() {
+  NativeModules.NativeSettings?.setChargeTarget(await draftTarget());
+  await AsyncStorage.setItem(SETUP_KEY, 'done');
+  await AsyncStorage.removeItem(DRAFT_TARGET);
 }

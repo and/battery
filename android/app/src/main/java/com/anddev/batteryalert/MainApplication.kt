@@ -23,5 +23,15 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     loadReactNative(this)
+    val fonts = com.facebook.react.common.assets.ReactFontManager.getInstance()
+    fonts.setTypeface("ArchivoBold", 0, archivo(700))
+    fonts.setTypeface("ArchivoNarrow", 0, archivo(900, 62.5f))
+  }
+
+  fun archivo(weight: Int, width: Float = 100f): android.graphics.Typeface {
+    if (android.os.Build.VERSION.SDK_INT < 26) return android.graphics.Typeface.DEFAULT_BOLD
+    return android.graphics.Typeface.Builder(assets, "fonts/Archivo.ttf")
+      .setFontVariationSettings("'wght' $weight, 'wdth' $width")
+      .build() ?: android.graphics.Typeface.DEFAULT_BOLD
   }
 }

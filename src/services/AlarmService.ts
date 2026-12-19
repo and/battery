@@ -101,12 +101,12 @@ function clearPreviewTimer(): void {
 }
 
 export function stopPreviewAlarm(): void {
+  clearPreviewTimer();
   if (Platform.OS === 'android') {
     NativeModules.NativeSettings?.stopPreviewAlarm();
     isPreviewing = false;
     return;
   }
-  clearPreviewTimer();
   isPreviewing = false;
   if (previewSound) {
     previewSound.stop();

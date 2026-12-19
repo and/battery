@@ -12,6 +12,7 @@ Built for people who forget to charge their phone and end up with a dead battery
 
 - Custom low-battery threshold (5%–50%)
 - Persistent low-battery alarm until you plug in (with optional 5‑minute snooze)
+- Alarms and previews follow the phone’s ringer mode. Normal uses the alarm volume, vibrate uses haptics only, and silent uses neither. Active alarms adapt when the mode changes.
 - **Quiet hours** — low-battery alarms wait until the sleep window ends; resumes if still low
 - **Full charge alarm** — escalating chimes at 100% while charging (silent notification during quiet hours)
 - Background monitoring via a foreground service (works when the app is backgrounded or swiped away)
@@ -45,7 +46,43 @@ Release APK:
 cd android && ./gradlew assembleRelease
 ```
 
-The release build expects signing env vars documented in `android/app/build.gradle`.
+Place the release keystore at `android/app/battery-alert-release.keystore` (alias `battery-alert`). Set the signing variables below before building. Gradle properties with the same names also work.
+
+### Play Store (Fastlane)
+
+Use **Ruby 4** (for example, Homebrew Ruby). From the repo:
+
+```sh
+brew install ruby   # if needed
+export PATH="/opt/homebrew/opt/ruby/bin:$PATH"
+cd android
+bundle install      # installs Fastlane into vendor/bundle (see android/.bundle/config)
+bundle exec fastlane lanes
+```
+
+1. In [Play Console](https://play.google.com/console) → **Setup** → **API access**, link a Google Cloud project and create a **service account** with permission to release to testing tracks (or use an existing one).
+2. Download the service account JSON key. Either:
+   - set `GOOGLE_PLAY_JSON_KEY_PATH` to its path, or
+   - copy it to `android/fastlane/play-console-key.json` (gitignored; see `play-console-key.json.example`). Resolve relative paths from `android/`.
+3. Set release keystore passwords (same as Gradle release signing):
+
+```sh
+export BATTERY_ALERT_STORE_PASSWORD='…'
+export BATTERY_ALERT_KEY_PASSWORD='…'
+```
+
+4. Upload (from `android/` after `bundle install`):
+
+```sh
+bundle exec fastlane internal    # build AAB + upload to internal testing
+bundle exec fastlane closed      # default closed testing track (alpha)
+bundle exec fastlane open        # open testing track (beta)
+bundle exec fastlane upload_only aab:app/build/outputs/bundle/release/app-release.aab track:internal
+```
+
+For a custom closed track, pass its Play Console ID to `upload_only` with `track:your-track-id`. Before uploading a new build, increment `versionCode` in `android/app/build.gradle`.
+
+Lanes: `build_release`, `build_apk`, `internal`, `closed`, `open`, `production`, `upload_only`.
 
 ## Platform scope
 

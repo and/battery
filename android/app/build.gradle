@@ -82,8 +82,8 @@ android {
         applicationId "com.anddev.batteryalert"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 16
-        versionName "1.6.2"
+        versionCode 17
+        versionName "1.7.0"
     }
     signingConfigs {
         debug {
@@ -94,9 +94,9 @@ android {
         }
         release {
             storeFile file('battery-alert-release.keystore')
-            storePassword project.findProperty('BATTERY_ALERT_STORE_PASSWORD') ?: ''
+            storePassword System.getenv('BATTERY_ALERT_STORE_PASSWORD') ?: project.findProperty('BATTERY_ALERT_STORE_PASSWORD') ?: ''
             keyAlias 'battery-alert'
-            keyPassword project.findProperty('BATTERY_ALERT_KEY_PASSWORD') ?: ''
+            keyPassword System.getenv('BATTERY_ALERT_KEY_PASSWORD') ?: project.findProperty('BATTERY_ALERT_KEY_PASSWORD') ?: ''
         }
     }
     buildTypes {
@@ -112,6 +112,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 

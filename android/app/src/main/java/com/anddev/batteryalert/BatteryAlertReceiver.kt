@@ -11,6 +11,10 @@ class BatteryAlertReceiver : BroadcastReceiver() {
         when (intent.action) {
             Intent.ACTION_BATTERY_OKAY,
             Intent.ACTION_POWER_CONNECTED -> NativeAlarmService.stop(context)
+            NativeAlarmService.ACTION_DISMISS -> NativeAlarmService.respond(
+                context,
+                intent.getStringExtra(NativeAlarmService.EXTRA_KIND) == NativeAlarmService.KIND_FULL,
+            )
         }
     }
 }

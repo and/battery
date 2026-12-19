@@ -1,25 +1,20 @@
-import React, {useState, useEffect, useCallback, useRef, useMemo} from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  Switch,
   Platform,
   StatusBar,
-  Animated,
-  Easing,
-  Dimensions,
-  AccessibilityInfo,
+  useWindowDimensions,
   useColorScheme,
   Pressable,
-  Linking,
   Alert,
+  AppState,
   NativeModules,
-  ScrollView,
 } from 'react-native';
-import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import Slider from '@react-native-community/slider';
-import {useBatteryStatus} from '../hooks/useBatteryStatus';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useBatteryStatus } from '../hooks/useBatteryStatus';
 import {
   getThreshold,
   setThreshold as saveThreshold,
@@ -30,8 +25,6 @@ import {
   getQuietHours,
   setQuietHours as saveQuietHours,
   QuietHours,
-  getBatteryOptAsked,
-  setBatteryOptAsked,
   getNothingBgAsked,
   setNothingBgAsked,
 } from '../storage/settings';
@@ -43,580 +36,91 @@ import {
   snoozeAlarm,
   syncNativeSettings,
 } from '../services/BatteryMonitor';
-import {requestNotificationPermission} from '../services/NotificationService';
+import BatteryColumn from './BatteryColumn';
 import {
   previewAlarm,
   previewFullChargeAlarm,
   stopPreviewAlarm,
 } from '../services/AlarmService';
 import {
-  MIN_THRESHOLD,
-  MAX_THRESHOLD,
   DEFAULT_THRESHOLD,
   DEFAULT_QUIET_START,
   DEFAULT_QUIET_END,
 } from '../utils/constants';
 
-const {width: SCREEN_WIDTH} = Dimensions.get('window');
-const GAUGE_SIZE = Math.min(SCREEN_WIDTH * 0.52, 220);
+import { ChargingBolt } from './ChargingBolt';
+import { BatteryHandle, ink, orange, yellow } from './BatteryHandle';
+import { isInQuietHours } from '../utils/quietHours';
 
-// --- WCAG AA compliant color palettes ---
-
-const DARK_COLORS = {
-  bg: '#09090B',
-  surface: '#131316',
-  surfaceBorder: '#2A2A32',
-  surfaceHighlight: 'rgba(255,255,255,0.08)', // specular top-edge
-  critical: '#F87171',             // 5.2:1 on dark bg
-  criticalDim: '#7F1D1D',
-  criticalGlow: '#EF444440',
-  warning: '#FBBF24',             // 9.8:1 on dark bg
-  warningDim: '#78350F',
-  warningGlow: '#FBBF2425',
-  good: '#34D399',                // 7.4:1 on dark bg
-  goodDim: '#064E3B',
-  goodGlow: '#10B98130',
-  textPrimary: '#FAFAFA',
-  textSecondary: '#A1A1AA',
-  textMuted: '#71717A',
-  gaugeInactive: '#2A2A32',
-  switchTrackOff: '#27272A',
-  switchThumbOff: '#71717A',
-  shadowColor: '#000000',
-  shadowOpacity: 0.45,
-};
-
-const LIGHT_COLORS = {
-  bg: '#F4F4F5',
-  surface: '#FFFFFF',
-  surfaceBorder: '#D4D4D8',
-  surfaceHighlight: 'rgba(255,255,255,0.90)', // strong specular on light
-  critical: '#DC2626',             // 5.9:1 on light bg
-  criticalDim: '#FEE2E2',
-  criticalGlow: '#DC262640',
-  warning: '#B45309',             // 4.9:1 on light bg
-  warningDim: '#FEF3C7',
-  warningGlow: '#B4530925',
-  good: '#059669',                // 4.6:1 on light bg
-  goodDim: '#D1FAE5',
-  goodGlow: '#05966930',
-  textPrimary: '#18181B',
-  textSecondary: '#52525B',
-  textMuted: '#71717A',
-  gaugeInactive: '#D4D4D8',
-  switchTrackOff: '#D4D4D8',
-  switchThumbOff: '#A1A1AA',
-  shadowColor: '#000000',
-  shadowOpacity: 0.07,
-};
-
-type ThemeColors = typeof DARK_COLORS;
-
-function formatMinutes(minutes: number): string {
-  const h = Math.floor(minutes / 60).toString().padStart(2, '0');
-  const m = (minutes % 60).toString().padStart(2, '0');
-  return `${h}:${m}`;
+function clock(minutes: number) {
+  return [Math.floor(minutes / 60), minutes % 60]
+    .map(v => String(v).padStart(2, '0'))
+    .join(':');
+}
+function localTime(ms: number) {
+  const d = new Date(ms);
+  return clock(d.getHours() * 60 + d.getMinutes());
 }
 
-function getBatteryColor(level: number, threshold: number, colors: ThemeColors) {
-  if (level <= threshold) {
-    return {main: colors.critical, dim: colors.criticalDim, glow: colors.criticalGlow};
-  }
-  if (level <= 35) {
-    return {main: colors.warning, dim: colors.warningDim, glow: colors.warningGlow};
-  }
-  return {main: colors.good, dim: colors.goodDim, glow: colors.goodGlow};
-}
-
-function getBatteryStateDescription(
-  level: number,
-  threshold: number,
-  isCharging: boolean,
-  isFull: boolean,
-): string {
-  if (isFull) {
-    return `Battery fully charged at ${level}%, plugged in`;
-  }
-  if (isCharging) {
-    return `Battery at ${level}%, currently charging`;
-  }
-  if (level <= threshold) {
-    return `Battery critically low at ${level}%, below your ${threshold}% alert threshold. Please plug in your charger.`;
-  }
-  return `Battery at ${level}%, on battery power`;
-}
-
-// --- Reduce motion hook ---
-function useReduceMotion(): boolean {
-  const [reduceMotion, setReduceMotion] = useState(false);
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    const sub = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReduceMotion,
-    );
-    return () => sub.remove();
-  }, []);
-
-  return reduceMotion;
-}
-
-// --- Pulsing glow for critical state ---
-function PulsingRing({
-  color,
-  active,
-  size,
-  reduceMotion,
+function AlarmSwitch({
+  value,
+  onValueChange,
+  accessibilityLabel,
+  accessibilityHint,
 }: {
-  color: string;
-  active: boolean;
-  size: number;
-  reduceMotion: boolean;
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+  accessibilityLabel: string;
+  accessibilityHint?: string;
 }) {
-  const pulse = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    if (active && !reduceMotion) {
-      const anim = Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulse, {
-            toValue: 1.12,
-            duration: 1200,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulse, {
-            toValue: 1,
-            duration: 1200,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      anim.start();
-      return () => anim.stop();
-    } else {
-      pulse.setValue(1);
-    }
-  }, [active, reduceMotion, pulse]);
-
-  const opacity = reduceMotion
-    ? (active ? 0.5 : 0)
-    : pulse.interpolate({
-        inputRange: [1, 1.12],
-        outputRange: [0.25, 0.5],
-      });
-
-  if (!active) {
-    return null;
-  }
-
+  const dark = useColorScheme() === 'dark';
+  const borderColor = dark ? (value ? '#659FC7' : '#8DA4B3') : '#131A20';
+  const track = value
+    ? dark
+      ? '#83CBFF'
+      : '#075EA7'
+    : dark
+    ? '#34424C'
+    : '#C5D0D7';
+  const thumb = value ? (dark ? ink : '#FFFFFF') : dark ? '#EAF2F6' : ink;
   return (
-    <Animated.View
-      importantForAccessibility="no"
-      style={{
-        position: 'absolute',
-        width: size + 24,
-        height: size + 24,
-        borderRadius: (size + 24) / 2,
-        borderWidth: 2,
-        borderColor: color,
-        opacity,
-        transform: reduceMotion ? [] : [{scale: pulse}],
-      }}
-    />
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ checked: value }}
+      onPress={() => onValueChange(!value)}
+      hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
+      style={({ pressed }) => [
+        styles.switchTarget,
+        pressed && { opacity: 0.72 },
+      ]}
+    >
+      <View
+        style={[
+          styles.track,
+          {
+            backgroundColor: track,
+            borderColor,
+            alignItems: value ? 'flex-end' : 'flex-start',
+          },
+        ]}
+      >
+        <View style={[styles.thumb, { backgroundColor: thumb }]} />
+      </View>
+    </Pressable>
   );
-}
-
-// --- Circular gauge ring ---
-function GaugeRing({
-  level,
-  color,
-  inactiveColor,
-  size,
-}: {
-  level: number;
-  color: string;
-  inactiveColor: string;
-  size: number;
-}) {
-  const segments = 72;
-  const segmentAngle = 360 / segments;
-
-  return (
-    <View
-      style={{width: size, height: size, position: 'relative'}}
-      importantForAccessibility="no">
-      {Array.from({length: segments}).map((_, i) => {
-        const segmentProgress = (i + 1) / segments;
-        const isActive = segmentProgress <= level / 100;
-        const rotation = i * segmentAngle;
-        return (
-          <View
-            key={i}
-            style={{
-              position: 'absolute',
-              width: size,
-              height: size,
-              alignItems: 'center',
-              transform: [{rotate: `${rotation}deg`}],
-            }}>
-            <View
-              style={{
-                width: 4,
-                height: 14,
-                borderRadius: 2,
-                backgroundColor: isActive ? color : inactiveColor,
-                opacity: isActive ? 1 : 0.5,
-              }}
-            />
-          </View>
-        );
-      })}
-    </View>
-  );
-}
-
-// --- Fade-in wrapper (respects reduce motion) ---
-function FadeIn({
-  delay = 0,
-  reduceMotion,
-  children,
-}: {
-  delay?: number;
-  reduceMotion: boolean;
-  children: React.ReactNode;
-}) {
-  const opacity = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
-  const translateY = useRef(new Animated.Value(reduceMotion ? 0 : 16)).current;
-
-  useEffect(() => {
-    if (reduceMotion) {
-      opacity.setValue(1);
-      translateY.setValue(0);
-      return;
-    }
-    Animated.parallel([
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 500,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(translateY, {
-        toValue: 0,
-        duration: 500,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [delay, reduceMotion, opacity, translateY]);
-
-  return (
-    <Animated.View style={{opacity, transform: [{translateY}]}}>
-      {children}
-    </Animated.View>
-  );
-}
-
-function createStyles(colors: ThemeColors) {
-  const shadowBase = {
-    shadowColor: colors.shadowColor,
-    shadowOpacity: colors.shadowOpacity,
-  };
-  const shadowSm = {...shadowBase, shadowOffset: {width: 0, height: 1}, shadowRadius: 4, elevation: 2};
-  const shadowMd = {...shadowBase, shadowOffset: {width: 0, height: 2}, shadowRadius: 8, elevation: 3};
-  return StyleSheet.create({
-    container: {
-      flex: 1,
-      backgroundColor: colors.bg,
-    },
-    content: {
-      paddingHorizontal: 20,
-      paddingBottom: 8,
-    },
-    header: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 16,
-      paddingHorizontal: 4,
-      minHeight: 44,
-    },
-    appTitle: {
-      color: colors.textPrimary,
-      fontSize: 15,
-      fontWeight: '700',
-      letterSpacing: 3,
-    },
-    statusPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: colors.surface,
-      borderRadius: 20,
-      paddingVertical: 10,
-      paddingHorizontal: 14,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      borderTopColor: colors.surfaceHighlight,
-      minHeight: 44,
-      ...shadowSm,
-    },
-    statusDot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
-      marginRight: 8,
-    },
-    statusText: {
-      fontSize: 13,
-      fontWeight: '600',
-      letterSpacing: 1.5,
-    },
-    gaugeContainer: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      height: GAUGE_SIZE + 16,
-      marginBottom: 20,
-    },
-    gaugeCenter: {
-      position: 'absolute',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    gaugePercent: {
-      fontSize: 56,
-      fontWeight: '200',
-      fontVariant: ['tabular-nums'],
-      includeFontPadding: false,
-    },
-    gaugePercentSign: {
-      color: colors.textSecondary,
-      fontSize: 20,
-      fontWeight: '300',
-      marginTop: -6,
-    },
-    chargingRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginTop: 6,
-    },
-    chargingBolt: {
-      fontSize: 16,
-      marginRight: 4,
-    },
-    chargingLabel: {
-      fontSize: 14,
-      fontWeight: '500',
-      letterSpacing: 0.3,
-    },
-    snoozeButton: {
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.critical,
-      borderTopColor: colors.surfaceHighlight,
-      paddingVertical: 14,
-      marginBottom: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: 48,
-      ...shadowMd,
-    },
-    snoozeButtonPressed: {
-      opacity: 0.7,
-    },
-    snoozeButtonText: {
-      color: colors.critical,
-      fontSize: 16,
-      fontWeight: '600',
-      letterSpacing: 0.5,
-    },
-    snoozedLabel: {
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      borderTopColor: colors.surfaceHighlight,
-      paddingVertical: 14,
-      marginBottom: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: 48,
-      ...shadowMd,
-    },
-    snoozedText: {
-      color: colors.textSecondary,
-      fontSize: 16,
-      fontWeight: '600',
-      letterSpacing: 0.5,
-    },
-    card: {
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      borderTopColor: colors.surfaceHighlight,
-      paddingVertical: 16,
-      paddingHorizontal: 20,
-      marginBottom: 12,
-      ...shadowMd,
-      shadowRadius: 10,
-    },
-    cardHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 6,
-    },
-    cardLabel: {
-      color: colors.textSecondary,
-      fontSize: 13,
-      fontWeight: '600',
-      letterSpacing: 1.5,
-    },
-    thresholdBadge: {
-      fontSize: 22,
-      fontWeight: '300',
-      fontVariant: ['tabular-nums'],
-    },
-    slider: {
-      width: '100%',
-      height: 44,
-    },
-    sliderLabels: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      marginTop: 2,
-    },
-    sliderLabel: {
-      color: colors.textMuted,
-      fontSize: 13,
-      fontVariant: ['tabular-nums'],
-    },
-    toggleRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      minHeight: 48,
-    },
-    toggleInfo: {
-      flex: 1,
-      marginRight: 16,
-    },
-    toggleSub: {
-      color: colors.textSecondary,
-      fontSize: 14,
-      marginTop: 6,
-      lineHeight: 20,
-    },
-    toggleDivider: {
-      height: 1,
-      backgroundColor: colors.surfaceBorder,
-      marginVertical: 14,
-    },
-    quietRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      minHeight: 48,
-    },
-    nestedToggleRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      minHeight: 44,
-      paddingLeft: 12,
-    },
-    nestedLabel: {
-      color: colors.textSecondary,
-      fontSize: 14,
-      fontWeight: '500',
-    },
-    quietLabel: {
-      color: colors.textSecondary,
-      fontSize: 14,
-    },
-    quietTimes: {
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    quietTime: {
-      color: colors.textPrimary,
-      fontSize: 16,
-      fontWeight: '500',
-      fontVariant: ['tabular-nums'],
-      paddingVertical: 12,
-      paddingHorizontal: 10,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      overflow: 'hidden',
-    },
-    quietDash: {
-      color: colors.textMuted,
-      fontSize: 16,
-      marginHorizontal: 8,
-    },
-    switchSize: {
-      transform: [{scale: 1.1}],
-    },
-    toggleActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    previewButton: {
-      width: 44,
-      height: 44,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      borderTopColor: colors.surfaceHighlight,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surface,
-    },
-    previewButtonActive: {
-      borderColor: colors.good,
-      backgroundColor: colors.goodDim,
-    },
-    previewButtonDisabled: {
-      opacity: 0.4,
-    },
-    previewButtonLabel: {
-      fontSize: 18,
-      lineHeight: 20,
-      textAlign: 'center',
-      includeFontPadding: false,
-    },
-    footer: {
-      marginTop: 28,
-      marginBottom: 16,
-      alignItems: 'center',
-    },
-    footerText: {
-      color: colors.textMuted,
-      fontSize: 13,
-      letterSpacing: 0.3,
-    },
-    versionText: {
-      color: colors.textMuted,
-      fontSize: 12,
-      marginTop: 4,
-      fontVariant: ['tabular-nums'],
-    },
-  });
 }
 
 export default function HomeScreen(): React.JSX.Element {
-  const {level, isCharging, isFull} = useBatteryStatus();
-  const [threshold, setThreshold] = useState(DEFAULT_THRESHOLD);
   const [monitoring, setMonitoring] = useState(true);
+
+  const [earlyWarning, setEarlyWarning] = useState(false);
+  const [threshold, setThreshold] = useState(DEFAULT_THRESHOLD);
   const [fullChargeAlert, setFullChargeAlert] = useState(false);
+  const { level, isCharging, isFull, forecast } = useBatteryStatus(
+    monitoring || fullChargeAlert,
+  );
   const [quietHours, setQuietHours] = useState<QuietHours>({
     start: DEFAULT_QUIET_START,
     end: DEFAULT_QUIET_END,
@@ -624,503 +128,620 @@ export default function HomeScreen(): React.JSX.Element {
   const [loaded, setLoaded] = useState(false);
   const [alerting, setAlerting] = useState(false);
   const [snoozed, setSnoozed] = useState(false);
-  const [previewingAlarm, setPreviewingAlarm] = useState(false);
-  const [previewingFullCharge, setPreviewingFullCharge] = useState(false);
-  const reduceMotion = useReduceMotion();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light';
-  const colors = isDark ? DARK_COLORS : LIGHT_COLORS;
-  const styles = useMemo(() => createStyles(colors), [colors]);
+  const [alarmActive, setAlarmActive] = useState(false);
+  const previewsDisabled = alarmActive || alerting;
+  const [preview, setPreview] = useState<'low' | 'full' | null>(null);
+
+  const [dragLevel, setDragLevel] = useState<number | null>(null);
+  const [target, setTarget] = useState(100);
+  const [details, setDetails] = useState<{
+    full: boolean;
+    until: number;
+    reached: number;
+    quiet?: boolean;
+    offset?: number;
+  }>({ full: false, until: 0, reached: 0 });
+  const [minutes, setMinutes] = useState<number | null>(null);
+  const pollEpoch = useRef(0);
+  const native = NativeModules.NativeSettings;
+  const { width, height } = useWindowDimensions();
+  const dark = useColorScheme() === 'dark';
+  useEffect(() => {
+    let active = true;
+    setMinutes(null);
+    if (isCharging && !isFull)
+      native
+        ?.chargeMinutes?.()
+        ?.then((m: number | null) => {
+          if (active) setMinutes(m);
+        })
+        .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isCharging, isFull, level, native]);
   const insets = useSafeAreaInsets();
 
   useEffect(() => {
+    let mounted = true;
     (async () => {
-      await requestNotificationPermission();
-      const [
-        savedThreshold,
-        savedMonitoring,
-        savedFullChargeAlert,
-        savedQuietHours,
-      ] = await Promise.all([
-        getThreshold(),
-        getMonitoringEnabled(),
-        getFullChargeAlertEnabled(),
-        getQuietHours(),
-      ]);
-      setThreshold(savedThreshold);
-      setMonitoring(savedMonitoring);
-      setFullChargeAlert(savedFullChargeAlert);
-      setQuietHours(savedQuietHours);
-      setLoaded(true);
-      await syncNativeSettings();
-      if (Platform.OS === 'android') {
-        const [isIgnoring, alreadyActioned, nothingAsked, manufacturer] =
-          await Promise.all([
-            NativeModules.BatteryOptimization.isIgnoringBatteryOptimizations(),
-            getBatteryOptAsked(),
-            getNothingBgAsked(),
-            DeviceInfo.getManufacturer(),
+      try {
+        const [
+          savedThreshold,
+          savedMonitoring,
+          savedFullChargeAlert,
+          savedQuietHours,
+        ] = await Promise.all([
+          getThreshold(),
+          getMonitoringEnabled(),
+          getFullChargeAlertEnabled(),
+          getQuietHours(),
+        ]);
+        if (!mounted) return;
+        setThreshold(savedThreshold);
+        if (Platform.OS === 'android') {
+          const [savedTarget, savedEarly] = await Promise.all([
+            NativeModules.NativeSettings?.getChargeTarget?.() ?? 100,
+            NativeModules.NativeSettings?.getEarlyWarning?.() ?? false,
           ]);
-
-        if (!isIgnoring && !alreadyActioned) {
-          Alert.alert(
-            'Keep monitoring active',
-            'Android can stop battery monitoring during calls or music playback. Tap "Fix Now" to disable battery optimization for this app — it only takes a few seconds.',
-            [
-              {text: 'Later', style: 'cancel'},
-              {
-                text: 'Fix Now',
-                onPress: async () => {
-                  await setBatteryOptAsked();
-                  NativeModules.BatteryOptimization.requestIgnoreBatteryOptimizations();
+          if (!mounted) return;
+          setTarget(savedTarget ?? 100);
+          setEarlyWarning(savedEarly ?? false);
+        }
+        setMonitoring(savedMonitoring);
+        setFullChargeAlert(savedFullChargeAlert);
+        setQuietHours(savedQuietHours);
+        setLoaded(true);
+        await syncNativeSettings();
+        if (Platform.OS === 'android' && mounted) {
+          const [nothingAsked, manufacturer, backgroundRestricted] =
+            await Promise.all([
+              getNothingBgAsked(),
+              DeviceInfo.getManufacturer(),
+              NativeModules.BatteryOptimization?.isBackgroundRestricted?.() ??
+                false,
+            ]);
+          if (
+            mounted &&
+            manufacturer.toLowerCase() === 'nothing' &&
+            backgroundRestricted &&
+            !nothingAsked
+          ) {
+            await setNothingBgAsked();
+            if (!mounted) return;
+            Alert.alert(
+              'Allow background activity',
+              'Set Battery use to Unrestricted so alarms can run reliably.',
+              [
+                { text: 'Later', style: 'cancel' },
+                {
+                  text: 'Open battery settings',
+                  onPress: () =>
+                    NativeModules.BatteryOptimization?.openBatterySettings?.(),
                 },
-              },
-            ],
-          );
+              ],
+            );
+          }
         }
-
-        if (manufacturer.toLowerCase() === 'nothing' && !nothingAsked) {
-          await setNothingBgAsked();
-          Alert.alert(
-            'One more step for Nothing Phone',
-            'Nothing OS has an extra background activity setting. To keep monitoring running at all times:\n\nTap "Open Settings" → Battery → set to Unrestricted.',
-            [
-              {text: 'Later', style: 'cancel'},
-              {text: 'Open Settings', onPress: () => Linking.openSettings()},
-            ],
-          );
-        }
+      } catch {
+        if (mounted) setLoaded(true);
       }
     })();
-  }, []);
-
-  useEffect(() => {
-    const poll = async () => {
-      const [alertingNow, snoozedNow] = await Promise.all([
-        fetchAlertingState(),
-        fetchSnoozedState(),
-      ]);
-      setAlerting(alertingNow);
-      setSnoozed(snoozedNow);
-    };
-    const id = setInterval(() => {
-      poll();
-    }, 2000);
-    poll();
-    return () => clearInterval(id);
-  }, []);
-
-  useEffect(() => {
     return () => {
-      stopPreviewAlarm();
+      mounted = false;
     };
   }, []);
 
-  const handlePreviewAlarm = useCallback(() => {
-    if (alerting) {
-      return;
-    }
-    if (previewingFullCharge) {
-      stopPreviewAlarm();
-      setPreviewingFullCharge(false);
-    }
-    if (previewingAlarm) {
-      stopPreviewAlarm();
-      setPreviewingAlarm(false);
-      return;
-    }
-    previewAlarm();
-    setPreviewingAlarm(true);
-    setTimeout(() => setPreviewingAlarm(false), 3000);
-  }, [alerting, previewingAlarm, previewingFullCharge]);
-
-  const handlePreviewFullChargeAlarm = useCallback(() => {
-    if (previewingAlarm) {
-      stopPreviewAlarm();
-      setPreviewingAlarm(false);
-    }
-    if (previewingFullCharge) {
-      stopPreviewAlarm();
-      setPreviewingFullCharge(false);
-      return;
-    }
-    previewFullChargeAlarm();
-    setPreviewingFullCharge(true);
-    setTimeout(() => setPreviewingFullCharge(false), 3000);
-  }, [previewingAlarm, previewingFullCharge]);
-
-  const handleSnooze = useCallback(() => {
-    snoozeAlarm();
-    setSnoozed(true);
-    fetchAlertingState().then(setAlerting);
-  }, []);
-
-  const handleThresholdSlide = useCallback((value: number) => {
-    setThreshold(Math.round(value));
-  }, []);
-
-  const handleThresholdCommit = useCallback(async (value: number) => {
-    const rounded = Math.round(value);
-    setThreshold(rounded);
-    await saveThreshold(rounded);
-    forceCheck();
-  }, []);
-
-  const handleMonitoringToggle = useCallback(async (enabled: boolean) => {
-    setMonitoring(enabled);
-    await saveMonitoringEnabled(enabled);
-    await syncNativeSettings();
-  }, []);
-
-  const handleFullChargeAlertToggle = useCallback(async (enabled: boolean) => {
-    setFullChargeAlert(enabled);
-    await saveFullChargeAlertEnabled(enabled);
-    if (enabled) {
-      NativeModules.NativeSettings?.applyFullChargeAlarmFromUserToggle?.();
-    }
-  }, []);
-
-  const handleQuietTimePress = useCallback(
-    async (which: 'start' | 'end') => {
-      const picked: number | null =
-        await NativeModules.NativeSettings?.showTimePicker(quietHours[which]);
-      if (picked == null) {
-        return;
+  useEffect(() => {
+    let mounted = true;
+    let id: ReturnType<typeof setInterval> | null = null;
+    const poll = async () => {
+      const epoch = pollEpoch.current;
+      try {
+        const [alertingNow, snoozedNow, activeNow, state] = await Promise.all([
+          fetchAlertingState(),
+          fetchSnoozedState(),
+          NativeModules.NativeSettings?.isAlarmActive?.() ?? false,
+          NativeModules.NativeSettings?.alarmDetails?.(),
+        ]);
+        if (!mounted || epoch !== pollEpoch.current) return;
+        if (state) setDetails(state);
+        setAlerting(alertingNow);
+        setSnoozed(snoozedNow);
+        setAlarmActive(activeNow);
+      } catch {
+        // Ignore transient native polling errors
       }
-      const next = {...quietHours, [which]: picked};
-      setQuietHours(next);
-      await saveQuietHours(next);
+    };
+    const startPolling = () => {
+      if (id) return;
+      poll();
+      id = setInterval(poll, 2000);
+    };
+    const stopPolling = () => {
+      if (!id) return;
+      clearInterval(id);
+      id = null;
+    };
+    if (AppState.currentState !== 'background') startPolling();
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') startPolling();
+      else if (state === 'background') stopPolling();
+    });
+    return () => {
+      mounted = false;
+      stopPolling();
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!preview) {
+      return;
+    }
+    if (previewsDisabled) {
+      setPreview(null);
+      return;
+    }
+    if (preview === 'full') {
+      previewFullChargeAlarm();
+    } else {
+      previewAlarm();
+    }
+    const timer = setTimeout(() => setPreview(null), 3000);
+    return () => {
+      clearTimeout(timer);
+      stopPreviewAlarm();
+    };
+  }, [preview, previewsDisabled]);
+
+  if (!loaded) return <View />;
+
+  const full = details.full && alarmActive;
+  const ringing = full || (alerting && !snoozed);
+  const quiet = details.quiet ?? isInQuietHours(quietHours);
+  const alarmTime = (ms: number) =>
+    details.offset == null
+      ? localTime(ms)
+      : clock((((Math.floor(ms / 60000) + details.offset) % 1440) + 1440) % 1440);
+  const low = level <= threshold && !isCharging;
+  const backgroundColor = ringing
+    ? full
+      ? yellow
+      : orange
+    : dark
+    ? '#0D1317'
+    : '#E6EBEC';
+  const color = dark && !ringing ? '#EAF2F6' : ink;
+  const fill = ringing
+    ? full
+      ? '#E2A900'
+      : '#D73C13'
+    : isCharging
+    ? yellow
+    : low
+    ? orange
+    : dark
+    ? '#204968'
+    : '#90C2EA';
+  const available = height - insets.top - insets.bottom;
+  const compact = available < 665;
+  const small = available < 565;
+  const landscape = width > height;
+  const size = Math.min(
+    width * (level === 100 ? 0.275 : 0.35),
+    available * (small ? 0.14 : 0.175),
+    160,
+  );
+  const lowPosition =
+    dragLevel !== null && dragLevel <= 50 ? dragLevel : threshold;
+  const chargePosition =
+    dragLevel !== null && dragLevel >= 60 ? dragLevel : target;
+  const lineAt = (percent: number) =>
+    fill === yellow && percent <= level ? ink : color;
+  const barHeight = Math.max(1, available - 54);
+  const bold = { color, fontFamily: 'ArchivoBold' };
+  const regular = { color, fontFamily: 'Archivo', fontSize: compact ? 14 : 16 };
+  const controlBorder = dark ? '#657F91' : '#687C88';
+  const row = { ...styles.row, borderColor: dark ? '#405360' : '#9CAEB7' };
+  const nativeAndroid = Platform.OS === 'android';
+
+  async function changeLevel(charge: boolean, n: number) {
+    if (charge) {
+      setTarget(n);
+      native?.setChargeTarget(n);
+    } else {
+      setThreshold(n);
+      await saveThreshold(n);
       forceCheck();
-    },
-    [quietHours],
-  );
-
-  const batteryColors = useMemo(
-    () => getBatteryColor(level, threshold, colors),
-    [level, threshold, colors],
-  );
-  const isCritical = level <= threshold;
-  const batteryDescription = useMemo(
-    () => getBatteryStateDescription(level, threshold, isCharging, isFull),
-    [level, threshold, isCharging, isFull],
-  );
-
-  if (!loaded) {
+    }
+  }
+  async function pick(charge: boolean) {
+    const next = await native?.pickLevel?.(charge, charge ? target : threshold);
+    if (next != null) await changeLevel(charge, next);
+  }
+  async function toggle(charge: boolean, on: boolean) {
+    if (charge) {
+      setFullChargeAlert(on);
+      await saveFullChargeAlertEnabled(on);
+    } else {
+      setMonitoring(on);
+      await saveMonitoringEnabled(on);
+      await syncNativeSettings();
+    }
+    forceCheck();
+  }
+  async function time(which: 'start' | 'end') {
+    const picked = await native?.showTimePicker?.(quietHours[which]);
+    if (picked == null) return;
+    const next = { ...quietHours, [which]: picked };
+    setQuietHours(next);
+    await saveQuietHours(next);
+    forceCheck();
+  }
+  function respond() {
+    pollEpoch.current += 1;
+    if (nativeAndroid) native?.respondToAlarm?.(full);
+    else snoozeAlarm();
+    if (full) setDetails({ ...details, full: false });
+    else {
+      setSnoozed(true);
+      setDetails({ ...details, until: Date.now() + 300000 });
+      setAlerting(false);
+    }
+  }
+  function alarmRow(charge: boolean) {
+    const enabled = charge ? fullChargeAlert : monitoring;
+    const kind = charge ? 'full' : 'low';
+    const label = charge ? 'Full charge alarm' : 'Low battery';
+    const percent = charge ? target : threshold;
     return (
-      <View style={styles.container}>
-        <StatusBar
-          barStyle={isDark ? 'light-content' : 'dark-content'}
-          backgroundColor={colors.bg}
-        />
+      <View style={[row, { paddingVertical: compact ? 2 : 7 }]}>
+        <View style={[styles.across, small && { minHeight: 34 }]}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            style={[
+              bold,
+              {
+                flexShrink: 1,
+                marginRight: 6,
+                fontSize: width < 350 ? 16 : compact ? 17 : 19,
+              },
+            ]}
+            maxFontSizeMultiplier={1.15}
+          >
+            {label}
+          </Text>
+          <AlarmSwitch
+            accessibilityLabel={
+              charge ? 'Full charge alarm' : 'Low battery alarm'
+            }
+            value={enabled}
+            onValueChange={v => toggle(charge, v)}
+          />
+        </View>
+        <View style={[styles.across, small && { minHeight: 34 }]}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={!enabled}
+            onPress={() => pick(charge)}
+            accessibilityLabel={'Choose ' + label.toLowerCase() + ' level'}
+            style={[styles.tap, small && { minHeight: 34 }]}
+          >
+            <Text maxFontSizeMultiplier={1.15} style={regular}>
+              {enabled ? 'Rings at ' + percent + '%' : 'Off'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel={
+              charge ? 'Preview full charge alarm' : 'Preview low battery alarm'
+            }
+            accessibilityRole="button"
+            disabled={previewsDisabled}
+            accessibilityState={{
+              disabled: previewsDisabled,
+              busy: preview === kind,
+            }}
+            onPress={() => setPreview(preview === kind ? null : kind)}
+            style={[
+              styles.play,
+              { borderColor: controlBorder },
+              small && { height: 34 },
+              previewsDisabled && { opacity: 0.4 },
+            ]}
+          >
+            <Text style={bold} maxFontSizeMultiplier={1.15}>
+              {preview === kind ? '■  Stop' : '▶  Play'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
     );
   }
+  const goal = fullChargeAlert ? target : 100;
+  const eta =
+    minutes && level < goal
+      ? Math.max(1, Math.round((minutes * (goal - level)) / (100 - level)))
+      : null;
+  const fallback =
+    !monitoring && !fullChargeAlert
+      ? 'Turn on monitoring to estimate battery life'
+      : isCharging
+      ? 'Battery life will be estimated after you unplug'
+      : 'Estimating battery life from recent use…';
+  const remaining =
+    forecast?.range ?? (nativeAndroid ? fallback : 'On battery');
+  const headline = ringing
+    ? full
+      ? 'Unplug it'
+      : 'Plug in\nnow'
+    : snoozed
+    ? 'Snoozed'
+    : quiet
+    ? 'Quiet until ' + clock(quietHours.end)
+    : isCharging && level >= goal
+    ? isFull
+      ? 'Fully charged'
+      : 'Ready to unplug'
+    : isCharging && eta
+    ? goal + '% in about ' + eta + (eta === 1 ? ' minute' : ' minutes')
+    : remaining;
+  const detail = full
+    ? 'Reached ' + target + '% at ' + alarmTime(details.reached) + '.'
+    : ringing
+    ? 'The alarm stops as soon as you connect the charger.'
+    : snoozed
+    ? 'Rings again at ' + alarmTime(details.until) + ' unless you plug in.'
+    : quiet
+    ? 'Alarms are silent until then.'
+    : forecast?.previous
+    ? isCharging
+      ? 'If unplugged now, based on previous use'
+      : 'Based on previous use'
+    : isCharging
+    ? 'Charging'
+    : headline === 'On battery'
+    ? ''
+    : 'On battery';
+
+  const info = (
+    <View style={styles.info}>
+      <View style={styles.percent}>
+        <Text
+          allowFontScaling={false}
+          style={[styles.number, { fontSize: size, color }]}
+        >
+          {level}
+        </Text>
+        <Text
+          allowFontScaling={false}
+          style={[
+            styles.number,
+            { fontSize: size * 0.39, color, marginTop: size * 0.06 },
+          ]}
+        >
+          %
+        </Text>
+      </View>
+      <Text
+        maxFontSizeMultiplier={1.2}
+        adjustsFontSizeToFit
+        numberOfLines={3}
+        style={[
+          bold,
+          {
+            fontSize: ringing
+              ? Math.min(width * 0.146, available * 0.1)
+              : small
+              ? 17
+              : compact
+              ? 20
+              : 23,
+          },
+          ringing && styles.number,
+        ]}
+      >
+        {headline}
+      </Text>
+      <Text maxFontSizeMultiplier={1.2} style={[regular, styles.detail]}>
+        {detail}
+      </Text>
+      {headline !== remaining && (forecast || !ringing) && (
+        <Text maxFontSizeMultiplier={1.15} style={[regular, styles.detail]}>
+          {remaining}
+        </Text>
+      )}
+      {!small && forecast?.until && (
+        <Text style={regular}>{forecast.until}</Text>
+      )}
+      {forecast?.notice && <Text style={bold}>{forecast.notice}</Text>}
+    </View>
+  );
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={[
-        styles.content,
+    <View
+      style={[
+        styles.screen,
         {
-          paddingTop: insets.top + 8,
+          backgroundColor,
+          paddingTop: insets.top,
           paddingBottom: insets.bottom,
-          paddingLeft: insets.left + 20,
-          paddingRight: insets.right + 20,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
         },
       ]}
-      accessibilityRole="summary">
+    >
       <StatusBar
-        barStyle={isDark ? 'light-content' : 'dark-content'}
-        backgroundColor={colors.bg}
+        barStyle={dark && !ringing ? 'light-content' : 'dark-content'}
+        backgroundColor={backgroundColor}
       />
-
-      {/* Header */}
-      <FadeIn delay={0} reduceMotion={reduceMotion}>
-        <View style={styles.header}>
-          <Text style={styles.appTitle} accessibilityRole="header">
-            BATTERY ALERT
-          </Text>
-          <View
-            style={styles.statusPill}
-            accessible={true}
-            accessibilityLabel={`Monitoring is ${monitoring ? 'active' : 'off'}`}
-            accessibilityRole="text">
-            <View
-              style={[
-                styles.statusDot,
-                {backgroundColor: monitoring ? colors.good : colors.textMuted},
-              ]}
-            />
-            <Text
-              style={[
-                styles.statusText,
-                {color: monitoring ? colors.good : colors.textSecondary},
-              ]}>
-              {monitoring ? 'ACTIVE' : 'OFF'}
-            </Text>
-          </View>
-        </View>
-      </FadeIn>
-
-      {/* Hero gauge */}
-      <FadeIn delay={reduceMotion ? 0 : 100} reduceMotion={reduceMotion}>
-        <View
-          style={styles.gaugeContainer}
-          accessible={true}
-          accessibilityLabel={batteryDescription}
-          accessibilityRole="text">
-          {/* Ambient glow disc — softens the gauge center */}
-          <View
-            pointerEvents="none"
-            importantForAccessibility="no"
-            style={{
-              position: 'absolute',
-              width: GAUGE_SIZE * 0.78,
-              height: GAUGE_SIZE * 0.78,
-              borderRadius: GAUGE_SIZE * 0.39,
-              backgroundColor: batteryColors.glow,
-            }}
-          />
-          <PulsingRing
-            color={batteryColors.main}
-            active={isCritical && !isCharging}
-            size={GAUGE_SIZE}
-            reduceMotion={reduceMotion}
-          />
-          <GaugeRing
-            level={level}
-            color={batteryColors.main}
-            inactiveColor={colors.gaugeInactive}
-            size={GAUGE_SIZE}
-          />
-          <View style={styles.gaugeCenter}>
-            <Text
-              style={[styles.gaugePercent, {color: batteryColors.main}]}
-              accessibilityElementsHidden={true}>
-              {level}
-            </Text>
-            <Text
-              style={styles.gaugePercentSign}
-              accessibilityElementsHidden={true}>
-              %
-            </Text>
-            <View style={styles.chargingRow}>
-              {isCharging && (
-                <Text
-                  style={styles.chargingBolt}
-                  accessibilityElementsHidden={true}>
-                  {'⚡'}
-                </Text>
-              )}
-              <Text
-                style={[
-                  styles.chargingLabel,
-                  {color: isCharging ? colors.good : colors.textSecondary},
-                ]}
-                accessibilityElementsHidden={true}>
-                {isFull ? 'Charged' : isCharging ? 'Charging' : 'On Battery'}
-              </Text>
-            </View>
-          </View>
-        </View>
-      </FadeIn>
-
-      {/* Snooze button */}
-      {alerting && !snoozed && (
-        <FadeIn delay={0} reduceMotion={reduceMotion}>
+      <View
+        style={[
+          styles.left,
+          {
+            paddingHorizontal: compact ? 12 : 18,
+            paddingTop: compact ? 4 : 14,
+            paddingBottom: compact ? 8 : 18,
+            flexDirection: landscape ? 'row' : 'column',
+          },
+        ]}
+      >
+        {info}
+        {ringing ? (
           <Pressable
-            style={({pressed}) => [
-              styles.snoozeButton,
-              pressed && styles.snoozeButtonPressed,
-            ]}
-            onPress={handleSnooze}
-            accessibilityLabel="Snooze alarm for 5 minutes"
-            accessibilityRole="button">
-            <Text style={styles.snoozeButtonText}>Snooze 5 min</Text>
+            accessibilityRole="button"
+            onPress={respond}
+            style={[styles.action, landscape && styles.landscape]}
+          >
+            <Text style={styles.actionText}>
+              {full ? 'Dismiss' : 'Snooze 5 min'}
+            </Text>
           </Pressable>
-        </FadeIn>
-      )}
-      {snoozed && (
-        <FadeIn delay={0} reduceMotion={reduceMotion}>
-          <View
-            style={styles.snoozedLabel}
-            accessible={true}
-            accessibilityLabel="Alarm snoozed"
-            accessibilityRole="text">
-            <Text style={styles.snoozedText}>Snoozed</Text>
-          </View>
-        </FadeIn>
-      )}
-
-      {/* Threshold card */}
-      <FadeIn delay={reduceMotion ? 0 : 200} reduceMotion={reduceMotion}>
-        <View
-          style={styles.card}
-          accessible={false}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardLabel} accessibilityRole="header">
-              Alert Threshold
-            </Text>
-            <Text
-              style={[styles.thresholdBadge, {color: colors.critical}]}
-              accessibilityLabel={`Current threshold: ${threshold}%`}>
-              {threshold}%
-            </Text>
-          </View>
-          <Slider
-            style={styles.slider}
-            minimumValue={MIN_THRESHOLD}
-            maximumValue={MAX_THRESHOLD}
-            step={1}
-            value={threshold}
-            onValueChange={handleThresholdSlide}
-            onSlidingComplete={handleThresholdCommit}
-            minimumTrackTintColor={colors.critical}
-            maximumTrackTintColor={colors.surfaceBorder}
-            thumbTintColor={colors.critical}
-            accessibilityLabel="Battery alert threshold"
-            accessibilityHint={`Slide to set the battery level that triggers an alert. Currently set to ${threshold}%`}
-            accessibilityRole="adjustable"
-          />
-          <View style={styles.sliderLabels}>
-            <Text style={styles.sliderLabel}>{MIN_THRESHOLD}%</Text>
-            <Text style={styles.sliderLabel}>{MAX_THRESHOLD}%</Text>
-          </View>
-        </View>
-      </FadeIn>
-
-      {/* Alerts */}
-      <FadeIn delay={reduceMotion ? 0 : 300} reduceMotion={reduceMotion}>
-        <View style={styles.card}>
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={styles.cardLabel} accessibilityRole="header">
-                Low battery alarm
-              </Text>
-              <Text style={styles.toggleSub}>
-                Below {threshold}% until you plug in
-              </Text>
-            </View>
-            <View style={styles.toggleActions}>
-              <Pressable
-                onPress={handlePreviewAlarm}
-                disabled={alerting}
-                style={({pressed}) => [
-                  styles.previewButton,
-                  previewingAlarm && styles.previewButtonActive,
-                  alerting && styles.previewButtonDisabled,
-                  pressed && !alerting && {opacity: 0.7},
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel="Preview alarm sound"
-                accessibilityHint={
-                  alerting
-                    ? 'Unavailable while the alarm is active'
-                    : 'Plays a short sample of the low battery alarm'
-                }
-                accessibilityState={{disabled: alerting, busy: previewingAlarm}}>
-                <Text
-                  style={styles.previewButtonLabel}
-                  importantForAccessibility="no">
-                  🔊
-                </Text>
-              </Pressable>
-              <Switch
-                value={monitoring}
-                onValueChange={handleMonitoringToggle}
-                trackColor={{false: colors.switchTrackOff, true: colors.goodDim}}
-                thumbColor={monitoring ? colors.good : colors.switchThumbOff}
-                ios_backgroundColor={colors.switchTrackOff}
-                accessibilityLabel="Low battery alarm"
-                accessibilityHint={`${monitoring ? 'Disable' : 'Enable'} low battery monitoring`}
-                accessibilityRole="switch"
-                style={styles.switchSize}
-              />
-            </View>
-          </View>
-          <View style={styles.toggleDivider} />
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={styles.cardLabel} accessibilityRole="header">
-                Full charge alarm
-              </Text>
-              <Text style={styles.toggleSub}>
-                At 100% while charging
-              </Text>
-            </View>
-            <View style={styles.toggleActions}>
-              <Pressable
-                onPress={handlePreviewFullChargeAlarm}
-                style={({pressed}) => [
-                  styles.previewButton,
-                  previewingFullCharge && styles.previewButtonActive,
-                  pressed && {opacity: 0.7},
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel="Preview full charge alarm sound"
-                accessibilityHint="Plays a short sample of the sound used at 100%"
-                accessibilityState={{busy: previewingFullCharge}}>
-                <Text
-                  style={styles.previewButtonLabel}
-                  importantForAccessibility="no">
-                  🔊
-                </Text>
-              </Pressable>
-              <Switch
-                value={fullChargeAlert}
-                onValueChange={handleFullChargeAlertToggle}
-                trackColor={{false: colors.switchTrackOff, true: colors.goodDim}}
-                thumbColor={fullChargeAlert ? colors.good : colors.switchThumbOff}
-                ios_backgroundColor={colors.switchTrackOff}
-                accessibilityLabel="Full charge alarm"
-                accessibilityHint={`${fullChargeAlert ? 'Disable' : 'Enable'} alarm at 100% while charging; silent during quiet hours`}
-                accessibilityRole="switch"
-                style={styles.switchSize}
-              />
-            </View>
-          </View>
-          {(monitoring || fullChargeAlert) && (
-            <>
-              <View style={styles.toggleDivider} />
-              <View
-                style={styles.quietRow}
-                accessible
-                accessibilityRole="adjustable"
-                accessibilityLabel={`Quiet hours, ${formatMinutes(quietHours.start)} to ${formatMinutes(quietHours.end)}. Alarms are silent during this window.`}
-                accessibilityHint="Tap a time to change it">
-                <Text style={styles.quietLabel}>Quiet hours</Text>
-                <View style={styles.quietTimes}>
-                  <Pressable
-                    onPress={() => handleQuietTimePress('start')}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Start, ${formatMinutes(quietHours.start)}`}>
-                    <Text style={styles.quietTime}>
-                      {formatMinutes(quietHours.start)}
-                    </Text>
-                  </Pressable>
-                  <Text style={styles.quietDash}>–</Text>
-                  <Pressable
-                    onPress={() => handleQuietTimePress('end')}
-                    accessibilityRole="button"
-                    accessibilityLabel={`End, ${formatMinutes(quietHours.end)}`}>
-                    <Text style={styles.quietTime}>
-                      {formatMinutes(quietHours.end)}
-                    </Text>
-                  </Pressable>
+        ) : (
+          <View style={landscape && styles.landscape}>
+            {alarmRow(true)}
+            {alarmRow(false)}
+            {nativeAndroid && monitoring && (
+              <View style={row}>
+                <View style={[styles.across, small && { minHeight: 34 }]}>
+                  <Text maxFontSizeMultiplier={1.1} style={regular}>
+                    2-hour warning
+                  </Text>
+                  <AlarmSwitch
+                    accessibilityLabel="Early warning"
+                    accessibilityHint="Also sound the alarm with two hours left"
+                    value={earlyWarning}
+                    onValueChange={v => {
+                      setEarlyWarning(v);
+                      native?.setEarlyWarning(v);
+                    }}
+                  />
                 </View>
               </View>
-            </>
-          )}
-        </View>
-      </FadeIn>
-
-      {/* Footer */}
-      <FadeIn delay={reduceMotion ? 0 : 400} reduceMotion={reduceMotion}>
-        <View style={styles.footer}>
-          <Text style={styles.footerText}>Background monitoring</Text>
-          <Text style={styles.versionText}>v{DeviceInfo.getVersion()}</Text>
-        </View>
-      </FadeIn>
-    </ScrollView>
+            )}
+            <View style={[row, { paddingTop: compact ? 4 : 12 }]}>
+              <Text
+                style={[
+                  bold,
+                  { fontSize: width < 350 ? 16 : compact ? 17 : 19 },
+                ]}
+              >
+                Quiet hours
+              </Text>
+              <View style={[styles.across, small && { minHeight: 34 }]}>
+                {(['start', 'end'] as const).map(which => (
+                  <React.Fragment key={which}>
+                    {which === 'end' && <Text style={regular}>to</Text>}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        'Quiet hours ' + which + ' ' + clock(quietHours[which])
+                      }
+                      onPress={() => time(which)}
+                    >
+                      <Text
+                        allowFontScaling={false}
+                        style={[
+                          styles.number,
+                          {
+                            color,
+                            fontSize: Math.min(
+                              landscape ? 24 : 40,
+                              width * 0.093,
+                            ),
+                            borderBottomWidth: 1.25,
+                            borderColor: controlBorder,
+                          },
+                        ]}
+                      >
+                        {clock(quietHours[which])}
+                      </Text>
+                    </Pressable>
+                  </React.Fragment>
+                ))}
+              </View>
+            </View>
+          </View>
+        )}
+      </View>
+      <BatteryColumn
+        height={barHeight}
+        level={level}
+        fill={fill}
+        color={color}
+        lineAt={lineAt}
+        background={
+          ringing
+            ? full
+              ? '#F7C728'
+              : '#F4562E'
+            : dark
+            ? '#1C272D'
+            : '#CCD3D5'
+        }
+      >
+        {isCharging && !ringing && <ChargingBolt height={barHeight} />}
+        {[true, false].map(
+          charge =>
+            (charge ? fullChargeAlert : monitoring) && (
+              <BatteryHandle
+                key={String(charge)}
+                charge={charge}
+                height={barHeight}
+                value={charge ? target : threshold}
+                onDrag={setDragLevel}
+                onChange={v => changeLevel(charge, v)}
+                pick={() => pick(charge)}
+                disabled={ringing}
+                line={lineAt(charge ? chargePosition : lowPosition)}
+              />
+            ),
+        )}
+      </BatteryColumn>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  switchTarget: { height: 40, justifyContent: 'center' },
+  track: {
+    width: 54,
+    height: 31,
+    borderRadius: 16,
+    borderWidth: 2,
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  thumb: { height: 21, width: 21, borderRadius: 11 },
+  screen: { flex: 1, flexDirection: 'row' },
+  left: { flex: 0.65, justifyContent: 'space-between' },
+  info: { flex: 1 },
+  percent: { flexDirection: 'row', alignItems: 'flex-start' },
+  number: { fontFamily: 'ArchivoNarrow', includeFontPadding: false },
+  detail: { marginTop: 5 },
+  row: { borderTopWidth: 1 },
+  across: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 42,
+  },
+  tap: { justifyContent: 'center', minHeight: 42, flex: 1 },
+  play: {
+    borderRadius: 30,
+    borderWidth: 1.25,
+    paddingHorizontal: 13,
+    height: 40,
+    justifyContent: 'center',
+  },
+  action: {
+    backgroundColor: ink,
+    borderRadius: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 72,
+  },
+  actionText: { fontFamily: 'ArchivoBold', fontSize: 20, color: 'white' },
+  landscape: { flex: 1, alignSelf: 'flex-end' },
+});

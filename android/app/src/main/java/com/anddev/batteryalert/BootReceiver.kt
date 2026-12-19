@@ -14,7 +14,7 @@ class BootReceiver : BroadcastReceiver() {
                 NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE
             )
             QuietHoursScheduler.reschedule(context)
-            if (prefs.getBoolean(NativeBatteryMonitorService.KEY_MONITORING_ENABLED, true)) {
+            if (NativeBatteryMonitorService.enabled(prefs)) {
                 NativeBatteryMonitorService.start(context)
             }
         }

@@ -1,0 +1,76 @@
+# frozen_string_literal: true
+
+default_platform(:android)
+
+platform :android do
+  desc "Build signed release AAB (requires BATTERY_ALERT_STORE_PASSWORD and BATTERY_ALERT_KEY_PASSWORD)"
+  lane :build_release do
+    gradle(
+      project_dir: ".",
+      task: "bundle",
+      build_type: "Release",
+    )
+  end
+
+  desc "Build release APK for GitHub Releases"
+  lane :build_apk do
+    gradle(
+      project_dir: ".",
+      task: "assemble",
+      build_type: "Release",
+    )
+  end
+
+  private_lane :upload_aab do |options|
+    # Lanes run inside fastlane/, but paths on the CLI are relative to android/.
+    key = ENV["GOOGLE_PLAY_JSON_KEY_PATH"].to_s
+    key = "fastlane/play-console-key.json" if key.empty?
+    key = File.expand_path(key, "..")
+    UI.user_error!("Set GOOGLE_PLAY_JSON_KEY_PATH or add android/fastlane/play-console-key.json") unless File.file?(key)
+
+    aab = File.expand_path(options[:aab] || "app/build/outputs/bundle/release/app-release.aab", "..")
+    UI.user_error!("No AAB found at #{aab}") unless File.file?(aab) && File.extname(aab) == ".aab"
+
+    upload_to_play_store(
+      json_key: key,
+      track: options.fetch(:track),
+      aab: aab,
+      skip_upload_apk: true,
+      skip_upload_metadata: options.fetch(:skip_upload_metadata, true),
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: options.fetch(:skip_upload_changelogs, true),
+      release_status: options.fetch(:release_status, "completed"),
+    )
+  end
+
+  desc "Build and upload to Play internal testing"
+  lane :internal do |options|
+    build_release unless options[:skip_build]
+    upload_aab(options.merge(track: "internal"))
+  end
+
+  desc "Build and upload to Play closed testing"
+  lane :closed do |options|
+    build_release unless options[:skip_build]
+    upload_aab(options.merge(track: "alpha"))
+  end
+
+  desc "Build and upload to Play open testing"
+  lane :open do |options|
+    build_release unless options[:skip_build]
+    upload_aab(options.merge(track: "beta"))
+  end
+
+  desc "Build and upload to Play production"
+  lane :production do |options|
+    build_release unless options[:skip_build]
+    upload_aab(options.merge(track: "production"))
+  end
+
+  desc "Upload an existing AAB without rebuilding (aab:path/to/app-release.aab track:internal)"
+  lane :upload_only do |options|
+    UI.user_error!("Pass aab:path/to/file.aab") if options[:aab].to_s.empty?
+    upload_aab(options.merge(track: options[:track] || "internal"))
+  end
+end

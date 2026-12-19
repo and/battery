@@ -52,13 +52,15 @@ yarn-error.log
 **/fastlane/Preview.html
 **/fastlane/screenshots
 **/fastlane/test_output
+**/fastlane/play-console-key.json
+**/fastlane/.env*
 
 # Bundle artifact
 *.jsbundle
 
 # Ruby / CocoaPods
 **/Pods/
-/vendor/bundle/
+**/vendor/bundle/
 
 # Temporary files created by Metro to check the health of the file watcher
 .metro-health-check*
@@ -68,6 +70,7 @@ yarn-error.log
 
 # Release APK
 *.apk
+android/upload_certificate.pem
 
 # Yarn
 .yarn/*

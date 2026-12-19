@@ -10,12 +10,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.text.format.DateFormat
+import java.util.Date
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 class NativeBatteryMonitorService : Service() {
 
     private var batteryReceiver: BroadcastReceiver? = null
+
+    private var drain = DrainEstimator()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
@@ -32,13 +38,20 @@ class NativeBatteryMonitorService : Service() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_BATTERY_CHANGED -> handleBatteryChanged(intent)
-                    Intent.ACTION_POWER_CONNECTED -> NativeAlarmService.stop(this@NativeBatteryMonitorService)
+                    Intent.ACTION_POWER_CONNECTED -> {
+                        resetDrain()
+                        NativeAlarmService.stop(this@NativeBatteryMonitorService)
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF ->
+                        drain.screenChanged(intent.action == Intent.ACTION_SCREEN_ON, SystemClock.elapsedRealtime())
                 }
             }
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         ContextCompat.registerReceiver(
             this,
@@ -49,13 +62,50 @@ class NativeBatteryMonitorService : Service() {
     }
 
     private fun handleBatteryChanged(intent: Intent) {
-        evaluate(this, intent)
+        evaluate(this, intent) { pct, powered ->
+            if (powered) {
+                resetDrain()
+            } else if (pct != drain.level) {
+                val interactive = getSystemService(PowerManager::class.java).isInteractive
+                publish(drain.record(pct, interactive, SystemClock.elapsedRealtime()))
+            }
+        }
+    }
+
+    private fun resetDrain() {
+        if (drain.level != -1) {
+            drain = DrainEstimator()
+            publish(null)
+        }
+    }
+
+    private fun publish(next: DrainEstimate?) {
+        if (forecast == null && next == null) return
+        forecast = next?.let {
+            // Keep only a display fallback. Alarm decisions use the live forecast.
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putFloat(KEY_MINUTES_PER_PERCENT, (it.minutes / it.level).toFloat())
+                .apply()
+            val roundedMinutes = kotlin.math.round(it.minutes / 15).toLong() * 15
+            val end = Date(System.currentTimeMillis() + roundedMinutes * 60_000)
+            val day = when {
+                android.text.format.DateUtils.isToday(end.time) -> ""
+                else -> java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(end) + " "
+            }
+            val until = if (it.minutes < 15) null
+                else "Until around $day${DateFormat.getTimeFormat(this).format(end)}"
+            Forecast(it, until)
+        }
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
     }
 
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_stat_battery_monitor)
         .setContentTitle("Battery Alert")
-        .setContentText("Monitoring battery...")
+        .setContentText(forecast?.summary ?: "Monitoring battery...")
+        .setStyle(NotificationCompat.BigTextStyle().bigText(forecast?.summary))
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setOngoing(true)
         .setShowWhen(false)
@@ -71,6 +121,7 @@ class NativeBatteryMonitorService : Service() {
         .build()
 
     private fun ensureChannel() {
+        if (android.os.Build.VERSION.SDK_INT < 26) return
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
@@ -86,12 +137,22 @@ class NativeBatteryMonitorService : Service() {
     override fun onDestroy() {
         batteryReceiver?.let { unregisterReceiver(it) }
         batteryReceiver = null
+        forecast = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    data class Forecast(val estimate: DrainEstimate, val until: String?) {
+        val summary = listOfNotNull(estimate.range, until, estimate.notice).joinToString(" · ")
+    }
+
     companion object {
+        @Volatile
+        var forecast: Forecast? = null
+            private set
+        const val KEY_MINUTES_PER_PERCENT = "last_minutes_per_percent"
+        const val KEY_EARLY_WARNING = "early_warning"
         const val PREFS_NAME = "BatteryAlertPrefs"
         const val KEY_THRESHOLD = "threshold"
         const val KEY_MONITORING_ENABLED = "monitoring_enabled"
@@ -110,8 +171,37 @@ class NativeBatteryMonitorService : Service() {
         private const val CHANNEL_ID = "battery_native_monitor_v2"
         const val NOTIF_ID = 9001
 
+        @Volatile
+        var currentPercent: Int? = null
+            private set
+
+        fun enabled(prefs: android.content.SharedPreferences) =
+            prefs.getBoolean(KEY_MONITORING_ENABLED, true) ||
+                prefs.getBoolean(KEY_FULL_CHARGE_ALERT_ENABLED, false)
+
+        fun readBatteryPercent(context: Context): Int? {
+            currentPercent?.let { if (it in 0..100) return it }
+            val cap = context.getSystemService(BatteryManager::class.java)
+                ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (cap != null && cap in 0..100) return cap
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return null
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level < 0 || scale <= 0) return null
+            val pct = (level * 100) / scale
+            return pct.takeIf { it in 0..100 }
+        }
+
         fun start(context: Context) {
-            context.startForegroundService(Intent(context, NativeBatteryMonitorService::class.java))
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, NativeBatteryMonitorService::class.java),
+                )
+            } catch (e: Exception) {
+                android.util.Log.w("NativeBatteryMonitor", "Unable to start monitor service", e)
+            }
         }
 
         fun stop(context: Context) {
@@ -124,7 +214,11 @@ class NativeBatteryMonitorService : Service() {
             evaluate(context, intent)
         }
 
-        private fun evaluate(context: Context, intent: Intent) {
+        private fun evaluate(
+            context: Context,
+            intent: Intent,
+            sample: ((Int, Boolean) -> Unit)? = null,
+        ) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             if (level < 0) return
@@ -134,6 +228,9 @@ class NativeBatteryMonitorService : Service() {
             val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                            status == BatteryManager.BATTERY_STATUS_FULL
             val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            if (pct !in 0..100) return
+            currentPercent = pct
+            sample?.invoke(pct, plugged || charging)
             applyAlarmState(context, prefs, pct, charging, plugged)
         }
 
@@ -144,21 +241,28 @@ class NativeBatteryMonitorService : Service() {
             charging: Boolean,
             plugged: Boolean,
         ) {
-            if (!prefs.getBoolean(KEY_MONITORING_ENABLED, true)) {
-                NativeAlarmService.stop(context)
-                FullChargeNotifier.cancel(context)
-                return
+            if (plugged && prefs.contains(KEY_SNOOZE_UNTIL)) {
+                prefs.edit().remove(KEY_SNOOZE_UNTIL).apply()
             }
             if (FullChargeNotifier.update(context, prefs, pct, plugged)) return
+            if (!prefs.getBoolean(KEY_MONITORING_ENABLED, true)) {
+                NativeAlarmService.stop(context)
+                return
+            }
             val threshold = prefs.getInt(KEY_THRESHOLD, DEFAULT_THRESHOLD)
             val snoozeUntil = prefs.getLong(KEY_SNOOZE_UNTIL, 0L)
             val snoozed = snoozeUntil > System.currentTimeMillis()
             val inQuiet = QuietHours.isInQuietHours(prefs)
-            if (charging || pct > threshold) {
-                NativeAlarmService.stop(context)
-            } else if (!snoozed && !inQuiet) {
+            if (shouldSoundLowAlarm(
+                    pct, threshold, forecast?.estimate,
+                    earlyWarning = prefs.getBoolean(KEY_EARLY_WARNING, false),
+                    powered = plugged || charging,
+                    snoozed = snoozed,
+                    quiet = inQuiet,
+                )
+            ) {
                 NativeAlarmService.start(context)
-            } else if (inQuiet) {
+            } else {
                 NativeAlarmService.stop(context)
             }
         }

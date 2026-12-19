@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Monochrome vertical battery outline for status bar (24x24dp) -->
+<!-- Battery with a pointer at the alarm level, for the status bar (24x24dp) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-  <!-- Vertical battery: body+cap outline, hollow interior with one inset charge segment near the bottom -->
   <path
       android:fillColor="#FFFFFF"
       android:fillType="evenOdd"
-      android:pathData="M9,2H15V5H19V22H5V5H9Z M7.5,19H16.5V7.5H7.5Z M8.5,18.5H15.5V16H8.5Z"/>
+      android:pathData="M8,1h4v2h4v19h-12v-19h4z M6,5v9h8v-9z M17,14l5,-3.5v7z" />
 </vector>
