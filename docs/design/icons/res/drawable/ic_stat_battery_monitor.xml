@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Battery with a pointer at the alarm level, for the status bar (24x24dp) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <path
+      android:fillColor="#FFFFFF"
+      android:fillType="evenOdd"
+      android:pathData="M8,1h4v2h4v19h-12v-19h4z M6,5v9h8v-9z M17,14l5,-3.5v7z" />
+</vector>
