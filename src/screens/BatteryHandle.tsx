@@ -20,7 +20,6 @@ export function BatteryHandle({
   onChange,
   onDrag,
   pick,
-  disabled,
   line,
 }: {
   charge: boolean;
@@ -29,7 +28,6 @@ export function BatteryHandle({
   onDrag?: (n: number | null) => void;
   onChange: (n: number) => void;
   pick: () => void;
-  disabled: boolean;
   line: string;
 }) {
   const [drag, setShown] = useState<number | null>(null);
@@ -50,9 +48,8 @@ export function BatteryHandle({
   return (
     <View
       style={[styles.hit, {top: height * (1 - shown / 100) - 24}]}
-      pointerEvents={disabled ? 'none' : 'auto'}
-      accessible={!disabled}
-      importantForAccessibility={disabled ? 'no-hide-descendants' : 'yes'}
+      accessible
+      importantForAccessibility="yes"
       accessibilityRole="adjustable"
       accessibilityLabel={
         charge ? 'Full charge alarm level' : 'Low battery level'
@@ -78,7 +75,7 @@ export function BatteryHandle({
           ),
         );
       }}
-      onStartShouldSetResponder={() => !disabled}
+      onStartShouldSetResponder={() => true}
       onResponderTerminationRequest={() => false}
       onResponderGrant={e => {
         start.current = e.nativeEvent.pageY;
@@ -97,7 +94,6 @@ export function BatteryHandle({
         const didMove = moved.current;
         moved.current = false;
         setDrag(null);
-        if (disabled) return;
         if (!didMove && Math.abs(delta(e)) < 3) pick();
         else onChange(position(e));
       }}

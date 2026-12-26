@@ -428,7 +428,6 @@ export default function Onboarding({ done }: { done: () => void }) {
                 onChange={setValue}
                 pick={pickLevel}
                 line={ink}
-                disabled={false}
               />
             )}
           </BatteryColumn>

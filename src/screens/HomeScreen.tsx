@@ -684,7 +684,7 @@ export default function HomeScreen(): React.JSX.Element {
         {isCharging && !ringing && <ChargingBolt height={barHeight} />}
         {[true, false].map(
           charge =>
-            (charge ? fullChargeAlert : monitoring) && (
+            !ringing && (charge ? fullChargeAlert : monitoring) && (
               <BatteryHandle
                 key={String(charge)}
                 charge={charge}
@@ -693,7 +693,6 @@ export default function HomeScreen(): React.JSX.Element {
                 onDrag={setDragLevel}
                 onChange={v => changeLevel(charge, v)}
                 pick={() => pick(charge)}
-                disabled={ringing}
                 line={lineAt(charge ? chargePosition : lowPosition)}
               />
             ),

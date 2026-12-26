@@ -21,7 +21,6 @@ test('TalkBack can adjust charge level or activate the picker', () => {
         value={80}
         onChange={change}
         pick={pick}
-        disabled={false}
         line="black"
       />,
     );
@@ -49,7 +48,6 @@ test('drag-and-return does not open picker and unmount clears drag state', () =>
         onChange={change}
         onDrag={onDrag}
         pick={pick}
-        disabled={false}
         line="black"
       />,
     );
