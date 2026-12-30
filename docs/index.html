@@ -69,6 +69,21 @@
     .demo__say { margin: 0; text-align: center; font-size: 17px; font-weight: 600; max-width: 15em; }
     .demo__say strong { font-weight: 800; }
 
+    /* Wide screens: the whole hero fits the first screen, phone included. */
+    @media (min-width: 761px) {
+      .hero {
+        display: flex; align-items: center;
+        min-height: calc(100vh - 84px); min-height: calc(100svh - 84px);
+        padding: 16px 0 40px;
+      }
+      .hero .wrap { width: 100%; }
+      .hero h1 { font-size: clamp(56px, min(9.5vw, 18vh), 124px); }
+      .phone {
+        width: clamp(170px, min(24vw, (100vh - 160px) * 0.448 + 11px), 320px);
+        padding: 8px; border-radius: 36px;
+      }
+      .phone img { border-radius: 28px; }
+    }
     @media (max-width: 760px) {
       .hero .wrap { grid-template-columns: 1fr; }
       .phone { width: min(280px, 78vw); }
