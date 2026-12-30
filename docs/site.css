@@ -1,0 +1,108 @@
+/* Battery Alert website. Same colours and type as the app. */
+
+@font-face {
+  font-family: 'Archivo';
+  src: url(fonts/archivo.woff2) format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  --ink: #14181B;
+  --ground: #E6EBEC;
+  --empty: #CBD3D5;
+  --blue: #8FC1EA;
+  --orange: #FF6A45;
+  --yellow: #FFD23F;
+  --night: #0E1317;
+  --night-ink: #EAF1F5;
+  --muted: #3A4248;
+  --max: 1160px;
+  --side: clamp(20px, 5vw, 48px);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: 'Archivo', 'Arial Narrow', Arial, sans-serif;
+  font-size: 18px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; text-underline-offset: 4px; }
+a:hover { text-decoration-thickness: 3px; }
+img { display: block; max-width: 100%; height: auto; }
+
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+::selection { background: var(--orange); color: var(--ink); }
+
+.wrap { max-width: var(--max); margin: 0 auto; padding: 0 var(--side); }
+
+.skip {
+  position: absolute; left: var(--side); top: -60px;
+  padding: 10px 16px; background: var(--ink); color: #fff; z-index: 10;
+}
+.skip:focus { top: 12px; }
+
+/* Big narrow type, as in the app ------------------------------------ */
+
+.narrow {
+  font-weight: 800;
+  font-stretch: 62%;
+  letter-spacing: -0.01em;
+}
+
+/* Header -------------------------------------------------------------- */
+
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: 80px;
+}
+.brand {
+  display: flex; align-items: center; gap: 12px;
+  font-weight: 700; font-size: 19px; text-decoration: none;
+}
+.brand img { width: 36px; height: 36px; border-radius: 9px; }
+.nav { display: flex; align-items: center; gap: clamp(12px, 3vw, 28px); font-weight: 600; font-size: 17px; }
+.nav a:not(.button) { display: inline-flex; align-items: center; min-height: 44px; }
+
+/* Buttons ------------------------------------------------------------- */
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 56px; padding: 0 28px;
+  border-radius: 28px; border: 0;
+  background: var(--ink); color: #fff;
+  font: 700 19px/1 'Archivo', Arial, sans-serif;
+  text-decoration: none;
+}
+.button:hover { background: #2B3439; }
+.button--small { min-height: 44px; padding: 0 20px; font-size: 16px; }
+.button svg { flex: none; }
+
+/* Pages that are mostly text ----------------------------------------- */
+
+.page { padding: clamp(32px, 6vw, 72px) 0 96px; }
+.page .wrap { max-width: 760px; }
+
+footer { border-top: 2px solid var(--ink); }
+.foot {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 28px;
+  padding-top: 28px; padding-bottom: 40px;
+  font-size: 16px; font-weight: 500;
+}
+.foot nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.foot a { display: inline-flex; align-items: center; min-height: 44px; }
+.foot p { margin: 0; display: flex; align-items: center; min-height: 44px; }
+
+.nav a, .brand { white-space: nowrap; }
+@media (max-width: 560px) {
+  .nav a.nav__extra { display: none; }
+}

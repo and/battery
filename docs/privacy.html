@@ -1,171 +1,36 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Privacy Policy — Battery Alert</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy: Battery Alert</title>
   <meta name="description" content="Battery Alert privacy policy. The app collects no data.">
-  <meta name="theme-color" content="#F5F0EB">
+  <meta name="theme-color" content="#E6EBEC">
   <link rel="icon" type="image/png" href="icon.png">
-
+  <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css">
   <style>
-    @font-face {
-      font-family: 'Instrument Serif';
-      font-style: normal;
-      font-weight: 400;
-      font-display: swap;
-      src: url(fonts/instrument-serif-regular.woff2) format('woff2');
-    }
-    @font-face {
-      font-family: 'Instrument Serif';
-      font-style: italic;
-      font-weight: 400;
-      font-display: swap;
-      src: url(fonts/instrument-serif-italic.woff2) format('woff2');
-    }
-    @font-face {
-      font-family: 'Outfit';
-      font-style: normal;
-      font-weight: 300 500;
-      font-display: swap;
-      src: url(fonts/outfit-latin.woff2) format('woff2');
-    }
-
-    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
-
-    body {
-      font-family: 'Outfit', sans-serif;
-      font-weight: 400;
-      background: #F5F0EB;
-      color: #1a1a1a;
-      overflow-x: hidden;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    ::selection { background: #D94F3B; color: #fff; }
-
-    body::after {
-      content: '';
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 999;
-      opacity: 0.025;
-      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-      background-size: 128px;
-    }
-
-    a { color: inherit; }
-
-    .topbar {
-      padding: 24px 32px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .topbar-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      text-decoration: none;
-    }
-    .topbar-left img {
-      width: 28px;
-      height: 28px;
-      border-radius: 6px;
-    }
-    .topbar-left span {
-      font-size: 13px;
-      font-weight: 500;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      color: #888;
-    }
-
-    .content {
-      max-width: 680px;
-      margin: 0 auto;
-      padding: 8vh 32px 16vh;
-    }
-
-    .kicker {
-      font-size: 13px;
-      font-weight: 500;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #D94F3B;
-      margin-bottom: 20px;
-    }
-
-    h1 {
-      font-family: 'Instrument Serif', Georgia, serif;
-      font-weight: 400;
-      font-size: clamp(36px, 7vw, 64px);
-      line-height: 1;
-      letter-spacing: -0.02em;
-      margin-bottom: 12px;
-    }
-
-    .updated {
-      font-size: 13px;
-      color: #aaa;
-      font-weight: 300;
-      margin-bottom: 56px;
-    }
-
-    h2 {
-      font-family: 'Instrument Serif', Georgia, serif;
-      font-weight: 400;
-      font-size: 24px;
-      margin-top: 48px;
-      margin-bottom: 12px;
-    }
-
-    p {
-      font-size: 16px;
-      line-height: 1.75;
-      color: #555;
-      font-weight: 300;
-    }
-
-    p + p { margin-top: 14px; }
-
-    .highlight {
-      background: #EDE8E1;
-      border-radius: 12px;
-      padding: 24px 28px;
-      margin: 40px 0;
-    }
-    .highlight p {
-      font-size: 17px;
-      color: #1a1a1a;
-      font-weight: 400;
-    }
-
-    footer {
-      padding: 32px;
-      text-align: center;
-      font-size: 12px;
-      color: #bbb;
-    }
-    footer a {
-      text-decoration: none;
-      border-bottom: 1px solid #ddd;
-    }
-    footer a:hover { color: #1a1a1a; }
+    h1 { margin: 0 0 8px; font-size: clamp(56px, 9vw, 104px); line-height: 0.9; font-weight: 800; font-stretch: 62%; }
+    .updated { margin: 0 0 40px; font-size: 16px; font-weight: 500; color: var(--muted); }
+    .highlight { margin-bottom: 16px; padding: 24px 28px; background: var(--blue); }
+    .highlight p { margin: 0; font-size: 21px; font-weight: 600; line-height: 1.4; }
+    h2 { margin: 0; padding-top: 28px; margin-top: 28px; border-top: 2px solid var(--ink); font-size: 24px; line-height: 1.2; }
+    p { margin: 10px 0 0; }
   </style>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
 
-  <div class="topbar">
-    <a href="index.html" class="topbar-left">
-      <img src="icon.png" alt="">
-      <span>Battery Alert</span>
-    </a>
-  </div>
+  <header class="wrap top">
+    <a class="brand" href="./"><img src="icon.png" alt="" width="36" height="36">Battery Alert</a>
+    <nav class="nav" aria-label="Main">
+      <a class="nav__extra" href="./#how">How it works</a>
+      <a class="nav__extra" href="privacy.html" aria-current="page">Privacy</a>
+      <a class="button button--small" href="https://github.com/and/battery/releases/latest">Download</a>
+    </nav>
+  </header>
 
-  <div class="content">
-    <div class="kicker">Legal</div>
+  <main id="main" class="page"><div class="wrap">
     <h1>Privacy Policy</h1>
     <p class="updated">Last updated: May 3, 2026</p>
 
@@ -197,12 +62,18 @@
     <p>If this policy ever changes, the updated version will be posted at this URL with a new date. Given the nature of the app, we do not anticipate any changes.</p>
 
     <h2>Contact</h2>
-    <p>Questions? Open an issue on <a href="https://github.com/and/battery" style="border-bottom:1px solid #ccc;">GitHub</a>.</p>
+    <p>Questions? Open an issue on <a href="https://github.com/and/battery">GitHub</a>.</p>
   </div>
+  </main>
 
   <footer>
-    <p><a href="index.html">← Back to Battery Alert</a></p>
+    <div class="wrap foot">
+      <p>Battery Alert, for people who forget to charge.</p>
+      <nav aria-label="Footer">
+        <a href="./">Home</a>
+        <a href="https://github.com/and/battery">Source code</a>
+      </nav>
+    </div>
   </footer>
-
 </body>
 </html>
