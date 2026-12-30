@@ -140,6 +140,15 @@
     .get .button { min-height: 72px; padding: 0 40px; border-radius: 36px; font-size: 22px; }
     .get .small { color: var(--ink); margin-top: 16px; }
     @media (max-width: 760px) { .get .wrap { grid-template-columns: 1fr; } }
+
+    /* Donations: smaller than the download, on purpose */
+    .thanks { padding: clamp(48px, 6vw, 80px) 0; }
+    .thanks .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 24px 64px; }
+    .thanks h2 { margin: 0 0 8px; font-size: clamp(36px, 4vw, 48px); }
+    .thanks p { margin: 0; max-width: 32em; }
+    .thanks__links { display: flex; flex-wrap: wrap; gap: 12px; }
+    .thanks .button { background: none; color: var(--ink); border: 2px solid var(--ink); }
+    .thanks .button:hover { background: var(--ink); color: #fff; }
   </style>
 </head>
 <body>
@@ -240,6 +249,19 @@
         <a class="button" href="https://github.com/and/battery/releases/latest">Download for Android</a>
       </div>
     </section>
+
+    <section class="thanks" id="support">
+      <div class="wrap">
+        <div>
+          <h2 class="narrow">Saved from a dead battery?</h2>
+          <p>Battery Alert is free and open source, and it will stay free. If you'd like to say thanks, you can chip in. It's entirely optional.</p>
+        </div>
+        <div class="thanks__links">
+          <a class="button" href="https://ko-fi.com/aanand">Support on Ko-fi</a>
+          <a class="button" href="https://github.com/sponsors/and">Sponsor on GitHub</a>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer>
@@ -248,6 +270,7 @@
       <nav aria-label="Footer">
         <a href="privacy.html">Privacy</a>
         <a href="https://github.com/and/battery">Source code</a>
+        <a href="#support">Support the app</a>
       </nav>
     </div>
   </footer>
