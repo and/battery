@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, StyleProp, ViewStyle } from 'react-native';
 
 export default function BatteryColumn({
   height,
@@ -9,8 +9,10 @@ export default function BatteryColumn({
   capColor,
   background,
   lineAt,
+  style,
   children,
 }: {
+  style?: StyleProp<ViewStyle>;
   height: number;
   level: number;
   fill: string;
@@ -21,7 +23,9 @@ export default function BatteryColumn({
   children?: React.ReactNode;
 }) {
   return (
-    <View style={[styles.battery, { height, backgroundColor: background }]}>
+    <View
+      style={[styles.battery, { height, backgroundColor: background }, style]}
+    >
       <View style={[styles.cap, { backgroundColor: capColor ?? color }]} />
       <View
         style={[

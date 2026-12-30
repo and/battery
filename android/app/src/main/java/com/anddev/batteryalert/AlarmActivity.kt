@@ -69,8 +69,45 @@ class AlarmActivity : Activity() {
                 LinearLayout.LayoutParams(-1, 0, level.toFloat()))
         }
         root.addView(bar, FrameLayout.LayoutParams(resources.displayMetrics.widthPixels / 3, -1, Gravity.END))
+        val usual = USUAL_SNOOZE
+        // Other snooze lengths, above the main button.
+        val choices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        (if (full) SNOOZE_CHOICES else SNOOZE_CHOICES - usual).forEachIndexed { i, minutes ->
+            choices.addView(Button(this).apply {
+                text = snoozeLabel(minutes)
+                contentDescription = "Snooze ${durationLabel(minutes)}"
+                isAllCaps = false
+                typeface = app.archivo(700)
+                textSize = 15f
+                setTextColor(ink)
+                setPadding(0, 0, 0, 0)
+                minWidth = 0
+                minimumWidth = 0
+                stateListAnimator = null
+                background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(2), ink)
+                    cornerRadius = dp(26).toFloat()
+                }
+                setOnClickListener {
+                    NativeAlarmService.respond(this@AlarmActivity, full, minutes)
+                    finish()
+                }
+            }, LinearLayout.LayoutParams(0, dp(52), 1f).apply { if (i > 0) marginStart = dp(6) })
+        }
+        root.addView(choices, FrameLayout.LayoutParams(-1, dp(52), Gravity.BOTTOM).apply {
+            setMargins(dp(20), 0, dp(20), dp(124))
+        })
+        root.addView(TextView(this).apply {
+            text = if (full) "Or snooze for" else "Or snooze longer"
+            typeface = app.archivo(500)
+            textSize = 15f
+            setTextColor(ink)
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM).apply {
+            setMargins(dp(20), 0, dp(20), dp(184))
+        })
         root.addView(Button(this).apply {
-            text = if (full) "Dismiss" else "Snooze 5 min"
+            text = if (full) "Dismiss" else "Snooze ${snoozeLabel(usual)}"
             isAllCaps = false
             typeface = app.archivo(700)
             textSize = 22f

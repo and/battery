@@ -1,6 +1,5 @@
 package com.anddev.batteryalert
 
-import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.graphics.Color
 import android.os.Build
@@ -31,7 +30,7 @@ class NativeAlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISMISS) {
-            respond(this, intent.getStringExtra(EXTRA_KIND) == KIND_FULL)
+            respond(this, intent.getStringExtra(EXTRA_KIND) == KIND_FULL, intent.getIntExtra(EXTRA_MINUTES, 0))
             return START_NOT_STICKY
         }
         val kind = intent?.getStringExtra(EXTRA_KIND)
@@ -202,12 +201,21 @@ class NativeAlarmService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setContentIntent(openAppPendingIntent(this))
-            .addAction(0, if (full) "Dismiss" else "Snooze 5 min", dismissIntent(kind))
-        if (full) builder.setDeleteIntent(dismissIntent(kind))
+        val usual = USUAL_SNOOZE
+        if (full) {
+            builder.addAction(0, "Dismiss", dismissIntent(kind))
+                .addAction(0, "Snooze ${snoozeLabel(usual)}", dismissIntent(kind, usual))
+                .setDeleteIntent(dismissIntent(kind))
+        } else {
+            builder.addAction(0, "Snooze ${snoozeLabel(usual)}", dismissIntent(kind, usual))
+            // Two longer choices; the rest are in the app.
+            (SNOOZE_CHOICES.filter { it > usual }.take(2).ifEmpty { listOf(30) })
+                .forEach { builder.addAction(0, snoozeLabel(it), dismissIntent(kind, it)) }
+        }
         val nm = getSystemService(NotificationManager::class.java)
         val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
             !getSystemService(android.os.PowerManager::class.java).isInteractive
-        if (locked && (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent())) {
+        if (locked && prefs().getBoolean(NativeBatteryMonitorService.KEY_LOCK_SCREEN, true) && (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent())) {
             val screen = Intent(this, AlarmActivity::class.java)
                 .putExtra(EXTRA_KIND, kind)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -220,13 +228,15 @@ class NativeAlarmService : Service() {
 
     private fun prefs() = getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun dismissIntent(kind: String): PendingIntent {
+    /** [minutes] 0 dismisses a full-charge alarm and snoozes a low battery alarm for the usual time. */
+    private fun dismissIntent(kind: String, minutes: Int = 0): PendingIntent {
         val intent = Intent(this, BatteryAlertReceiver::class.java).apply {
             action = ACTION_DISMISS
             putExtra(EXTRA_KIND, kind)
+            putExtra(EXTRA_MINUTES, minutes)
         }
         return PendingIntent.getBroadcast(
-            this, if (kind == KIND_FULL) 1 else 2, intent,
+            this, (if (kind == KIND_FULL) 1000 else 2000) + minutes, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
@@ -262,6 +272,7 @@ class NativeAlarmService : Service() {
         const val NOTIF_ID = 9002
         internal const val ACTION_DISMISS = "com.anddev.batteryalert.DISMISS_ALARM"
         internal const val EXTRA_KIND = "kind"
+        internal const val EXTRA_MINUTES = "minutes"
         const val KIND_LOW = "low"
         const val KIND_FULL = "full"
 
@@ -270,30 +281,29 @@ class NativeAlarmService : Service() {
         private const val FULL_CHARGE_MAX_GAP_MS = 300_000L // 5 minutes
         private const val FULL_CHARGE_GAP_MULTIPLIER = 2.0
 
-        fun respond(context: Context, full: Boolean) {
+        /**
+         * Answers the ringing alarm. [minutes] is how long to snooze it. With 0, a
+         * full-charge alarm is dismissed and a low battery alarm snoozes for the usual time.
+         */
+        fun respond(context: Context, full: Boolean, minutes: Int = 0) {
             val prefs = context.getSharedPreferences(NativeBatteryMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
+            val length = minutes.coerceIn(0, 24 * 60) * 60_000L
             if (full) {
                 if (!prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)) return
-                prefs.edit().putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false).apply()
+                val edit = prefs.edit().putBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
+                if (length > 0) {
+                    val until = System.currentTimeMillis() + length
+                    edit.putLong(NativeBatteryMonitorService.KEY_FULL_SNOOZE_UNTIL, until).apply()
+                    Wakeups.at(context, Wakeups.FULL_SNOOZE, until)
+                } else {
+                    edit.remove(NativeBatteryMonitorService.KEY_FULL_SNOOZE_UNTIL).apply()
+                }
             } else {
                 if (!prefs.getBoolean(NativeBatteryMonitorService.KEY_LOW_BATTERY_ALARM_ACTIVE, false)) return
-                val until = System.currentTimeMillis() + 300_000
+                val until = System.currentTimeMillis() +
+                    if (length > 0) length else USUAL_SNOOZE * 60_000L
                 prefs.edit().putLong(NativeBatteryMonitorService.KEY_SNOOZE_UNTIL, until).apply()
-                val pi = PendingIntent.getBroadcast(context, 7103,
-                    Intent(context, QuietHoursAlarmReceiver::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                val am = context.getSystemService(AlarmManager::class.java)
-                if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, pi)
-                } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, pi)
-                    // Keep the foreground process precise when Android batches wakeups.
-                    val app = context.applicationContext
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        if (prefs.getLong(NativeBatteryMonitorService.KEY_SNOOZE_UNTIL, 0) == until)
-                            NativeBatteryMonitorService.recheck(app)
-                    }, 300_000)
-                }
+                Wakeups.at(context, Wakeups.SNOOZE, until)
             }
             stop(context)
         }

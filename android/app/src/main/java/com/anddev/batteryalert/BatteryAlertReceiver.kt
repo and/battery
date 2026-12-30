@@ -14,6 +14,7 @@ class BatteryAlertReceiver : BroadcastReceiver() {
             NativeAlarmService.ACTION_DISMISS -> NativeAlarmService.respond(
                 context,
                 intent.getStringExtra(NativeAlarmService.EXTRA_KIND) == NativeAlarmService.KIND_FULL,
+                intent.getIntExtra(NativeAlarmService.EXTRA_MINUTES, 0),
             )
         }
     }

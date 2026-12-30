@@ -223,12 +223,8 @@ export async function syncNativeSettings(): Promise<void> {
   NativeModules.NativeSettings?.setFullChargeAlertEnabled(fullChargeAlert);
   NativeModules.NativeSettings?.setQuietHours(quietHours.start, quietHours.end);
   NativeModules.NativeSettings?.setMonitoringEnabled(monitoring);
+  // Setting the switches also starts or stops the native monitor as needed.
   NativeModules.NativeSettings?.scheduleQuietHours();
-  if (monitoring || fullChargeAlert) {
-    NativeModules.NativeSettings?.startMonitoring();
-  } else {
-    NativeModules.NativeSettings?.stopMonitoring();
-  }
 }
 
 /** @deprecated Use {@link syncNativeSettings} */

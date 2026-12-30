@@ -28,7 +28,6 @@ test.each(['live', 'learning', 'charging'])(
     const optimization = NativeModules.BatteryOptimization;
     const os = Platform.OS;
     Object.assign(Platform, {OS: 'android'});
-    const setEarlyWarning = jest.fn();
     NativeModules.NativeSettings = {
       getBatteryForecast: jest.fn(async () =>
         mode === 'learning'
@@ -41,11 +40,9 @@ test.each(['live', 'learning', 'charging'])(
               notice: charging ? null : 'Draining 3× faster than earlier',
             },
       ),
-      getEarlyWarning: async () => false,
       chargeMinutes: async () => 50,
       getChargeTarget: async () => 80,
       setFullChargeAlertEnabled: jest.fn(),
-      setEarlyWarning,
     };
     NativeModules.BatteryOptimization = {
       isIgnoringBatteryOptimizations: () => true,
@@ -65,10 +62,12 @@ test.each(['live', 'learning', 'charging'])(
         expect(labels).toContain('Estimating battery life from recent use…');
         return;
       }
-      expect(labels).toContain('About 4 hr to 6 hr left');
+      expect(labels).toContain(
+        charging ? 'About 4 hr to 6 hr on battery' : 'About 4 hr to 6 hr left',
+      );
       if (charging) {
-        expect(labels).toContain('If unplugged now, based on previous use');
-        expect(labels).toContain('100% in about 50 minutes');
+        expect(labels).not.toContain('Charging');
+        expect(labels).toContain('100% in about 50 min');
         const charge = screen!.root.findByProps({
           accessibilityRole: 'switch',
           accessibilityLabel: 'Full charge alarm',
@@ -78,19 +77,13 @@ test.each(['live', 'learning', 'charging'])(
         });
         expect(
           screen!.root.findAllByType(Text).map(t => t.props.children),
-        ).toContain('80% in about 30 minutes');
+        ).toContain('80% in about 30 min');
         return;
       }
       expect(labels).toContain('Until around 9 PM');
       expect(labels).toContain('Draining 3× faster than earlier');
-      const toggle = screen!.root.findByProps({
-        accessibilityRole: 'switch',
-        accessibilityLabel: 'Early warning',
-      });
-      expect(toggle.props.accessibilityState.checked).toBe(false);
-      act(() => toggle.props.onPress());
-      expect(toggle.props.accessibilityState.checked).toBe(true);
-      expect(setEarlyWarning).toHaveBeenCalledWith(true);
+      // The 2-hour warning now lives on the settings page.
+      expect(labels).not.toContain('2-hour warning');
     } finally {
       act(() => screen?.unmount());
       Object.assign(Platform, {OS: os});

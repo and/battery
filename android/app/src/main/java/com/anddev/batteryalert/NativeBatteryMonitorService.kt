@@ -23,6 +23,13 @@ class NativeBatteryMonitorService : Service() {
 
     private var drain = DrainEstimator()
 
+    private var status: String? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
         startForeground(NOTIF_ID, buildNotification())
@@ -102,8 +109,8 @@ class NativeBatteryMonitorService : Service() {
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_stat_battery_monitor)
         .setContentTitle("Battery Alert")
-        .setContentText(forecast?.summary ?: "Monitoring battery...")
-        .setStyle(NotificationCompat.BigTextStyle().bigText(forecast?.summary))
+        .setContentText(statusText().also { status = it })
+        .setStyle(NotificationCompat.BigTextStyle().bigText(status))
         .setOnlyAlertOnce(true)
         .setSilent(true)
         .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -119,6 +126,16 @@ class NativeBatteryMonitorService : Service() {
             )
         )
         .build()
+
+    private fun statusText(): String {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val until = pausedUntil(prefs)
+        val note = if (until == 0L) null
+            else "All alarms snoozed until ${DateFormat.getTimeFormat(this).format(Date(until))}"
+            ?: if (awaitingResume(prefs)) "Low battery alarm is off. It turns back on above $RESUME_LEVEL%." else null
+        return phrases(note, forecast?.summary)
+            .ifEmpty { "Monitoring battery..." }
+    }
 
     private fun ensureChannel() {
         if (android.os.Build.VERSION.SDK_INT < 26) return
@@ -137,6 +154,7 @@ class NativeBatteryMonitorService : Service() {
     override fun onDestroy() {
         batteryReceiver?.let { unregisterReceiver(it) }
         batteryReceiver = null
+        instance = null
         forecast = null
         super.onDestroy()
     }
@@ -144,7 +162,7 @@ class NativeBatteryMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     data class Forecast(val estimate: DrainEstimate, val until: String?) {
-        val summary = listOfNotNull(estimate.range, until, estimate.notice).joinToString(" · ")
+        val summary = phrases(estimate.range, until, estimate.notice)
     }
 
     companion object {
@@ -153,6 +171,14 @@ class NativeBatteryMonitorService : Service() {
             private set
         const val KEY_MINUTES_PER_PERCENT = "last_minutes_per_percent"
         const val KEY_EARLY_WARNING = "early_warning"
+        const val KEY_PAUSE_UNTIL = "pause_until"
+        const val KEY_PAUSE_MINUTES = "pause_minutes"
+        const val KEY_QUIET_ENABLED = "quiet_enabled"
+        const val KEY_LOCK_SCREEN = "lock_screen_alarm"
+        const val KEY_FULL_SNOOZE_UNTIL = "full_charge_snooze_until"
+        const val KEY_AUTO_RESUME = "auto_resume"
+        const val KEY_RESUME_ARMED = "auto_resume_armed"
+        const val RESUME_LEVEL = 50
         const val PREFS_NAME = "BatteryAlertPrefs"
         const val KEY_THRESHOLD = "threshold"
         const val KEY_MONITORING_ENABLED = "monitoring_enabled"
@@ -175,9 +201,30 @@ class NativeBatteryMonitorService : Service() {
         var currentPercent: Int? = null
             private set
 
+        @Volatile
+        private var instance: NativeBatteryMonitorService? = null
+
+        /** When the app-wide snooze ends, or 0 when alarms are free to ring. */
+        fun pausedUntil(prefs: android.content.SharedPreferences): Long =
+            prefs.getLong(KEY_PAUSE_UNTIL, 0L).takeIf { it > System.currentTimeMillis() } ?: 0L
+
+        /** Updates the ongoing notification when its text is out of date. */
+        private fun refreshNotification() {
+            val service = instance ?: return
+            if (service.statusText() == service.status) return
+            service.getSystemService(NotificationManager::class.java)
+                .notify(NOTIF_ID, service.buildNotification())
+        }
+
+        /** The low battery alarm is off and will turn itself back on. */
+        fun awaitingResume(prefs: android.content.SharedPreferences) =
+            !prefs.getBoolean(KEY_MONITORING_ENABLED, true) && prefs.getBoolean(KEY_AUTO_RESUME, true)
+
+        /** Whether the battery has to be watched at all. */
         fun enabled(prefs: android.content.SharedPreferences) =
             prefs.getBoolean(KEY_MONITORING_ENABLED, true) ||
-                prefs.getBoolean(KEY_FULL_CHARGE_ALERT_ENABLED, false)
+                prefs.getBoolean(KEY_FULL_CHARGE_ALERT_ENABLED, false) ||
+                prefs.getBoolean(KEY_AUTO_RESUME, true)
 
         fun readBatteryPercent(context: Context): Int? {
             currentPercent?.let { if (it in 0..100) return it }
@@ -243,6 +290,24 @@ class NativeBatteryMonitorService : Service() {
         ) {
             if (plugged && prefs.contains(KEY_SNOOZE_UNTIL)) {
                 prefs.edit().remove(KEY_SNOOZE_UNTIL).apply()
+            }
+            when (resumeAction(
+                prefs.getBoolean(KEY_MONITORING_ENABLED, true),
+                prefs.getBoolean(KEY_AUTO_RESUME, true),
+                prefs.getBoolean(KEY_RESUME_ARMED, false),
+                pct, RESUME_LEVEL,
+            )) {
+                ResumeAction.ARM -> prefs.edit().putBoolean(KEY_RESUME_ARMED, true).apply()
+                ResumeAction.DISARM -> prefs.edit().remove(KEY_RESUME_ARMED).apply()
+                ResumeAction.ENABLE -> prefs.edit()
+                    .putBoolean(KEY_MONITORING_ENABLED, true).remove(KEY_RESUME_ARMED).apply()
+                ResumeAction.NONE -> Unit
+            }
+            refreshNotification()
+            if (pausedUntil(prefs) != 0L) {
+                // The app-wide snooze holds every alarm. They are checked again when it ends.
+                NativeAlarmService.stop(context)
+                return
             }
             if (FullChargeNotifier.update(context, prefs, pct, plugged)) return
             if (!prefs.getBoolean(KEY_MONITORING_ENABLED, true)) {

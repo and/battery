@@ -20,17 +20,18 @@ object FullChargeNotifier {
     fun update(context: Context, prefs: SharedPreferences, pct: Int, plugged: Boolean): Boolean {
         val active = prefs.getBoolean(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE, false)
         val notified = prefs.getBoolean(Monitor.KEY_FULL_CHARGE_NOTIFIED, false)
+        val snoozeEnded = prefs.getLong(Monitor.KEY_FULL_SNOOZE_UNTIL, 0L) in 1..System.currentTimeMillis()
         val action = chargeAction(
             prefs.getBoolean(Monitor.KEY_FULL_CHARGE_ALERT_ENABLED, false), plugged,
-            pct, target(prefs), notified, active, QuietHours.isInQuietHours(prefs),
+            pct, target(prefs), notified, active, QuietHours.isInQuietHours(prefs), snoozeEnded,
         )
         when (action) {
             ChargeAction.RESET -> cancel(context)
             ChargeAction.WAIT -> if (active) cancel(context)
             ChargeAction.RING, ChargeAction.QUIET -> {
                 val ring = action == ChargeAction.RING
-                if (!notified || active != ring) {
-                    val edit = prefs.edit()
+                if (!notified || active != ring || snoozeEnded) {
+                    val edit = prefs.edit().remove(Monitor.KEY_FULL_SNOOZE_UNTIL)
                         .putBoolean(Monitor.KEY_FULL_CHARGE_NOTIFIED, true)
                         .putBoolean(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE, ring)
                     if (!notified) edit.putLong(Monitor.KEY_FULL_CHARGE_REACHED_AT_MS, System.currentTimeMillis())
@@ -54,6 +55,7 @@ object FullChargeNotifier {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
         prefs.edit().remove(Monitor.KEY_FULL_CHARGE_NOTIFIED)
             .remove(Monitor.KEY_FULL_CHARGE_ALARM_ACTIVE)
+            .remove(Monitor.KEY_FULL_SNOOZE_UNTIL)
             .remove(Monitor.KEY_FULL_CHARGE_REACHED_AT_MS).apply()
     }
 

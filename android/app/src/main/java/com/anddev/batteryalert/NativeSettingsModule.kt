@@ -64,6 +64,42 @@ class NativeSettingsModule(reactContext: ReactApplicationContext) :
         NativeBatteryMonitorService.recheck(reactApplicationContext)
     }
 
+    /** Null until a value is saved. The alarm can turn itself back on, so JS reads it here. */
+    @ReactMethod
+    fun getMonitoringEnabled(promise: Promise) {
+        val prefs = prefs()
+        promise.resolve(
+            if (prefs.contains(NativeBatteryMonitorService.KEY_MONITORING_ENABLED))
+                prefs.getBoolean(NativeBatteryMonitorService.KEY_MONITORING_ENABLED, true)
+            else null
+        )
+    }
+
+    /** The values shown on the settings page. */
+    @ReactMethod
+    fun getOptions(promise: Promise) {
+        val prefs = prefs()
+        promise.resolve(com.facebook.react.bridge.Arguments.createMap().apply {
+            putBoolean("autoResume", prefs.getBoolean(NativeBatteryMonitorService.KEY_AUTO_RESUME, true))
+            putBoolean("earlyWarning", prefs.getBoolean(NativeBatteryMonitorService.KEY_EARLY_WARNING, false))
+            putBoolean("lockScreen", prefs.getBoolean(NativeBatteryMonitorService.KEY_LOCK_SCREEN, true))
+        })
+    }
+
+    @ReactMethod
+    fun setOption(name: String, enabled: Boolean) {
+        val key = when (name) {
+            "autoResume" -> NativeBatteryMonitorService.KEY_AUTO_RESUME
+            "quietHours" -> NativeBatteryMonitorService.KEY_QUIET_ENABLED
+            "earlyWarning" -> NativeBatteryMonitorService.KEY_EARLY_WARNING
+            "lockScreen" -> NativeBatteryMonitorService.KEY_LOCK_SCREEN
+            else -> return
+        }
+        prefs().edit().putBoolean(key, enabled).apply()
+        reconcile()
+        if (name == "quietHours") QuietHoursScheduler.reschedule(reactApplicationContext)
+    }
+
     @ReactMethod
     fun setMonitoringEnabled(enabled: Boolean) {
         prefs().edit().putBoolean(NativeBatteryMonitorService.KEY_MONITORING_ENABLED, enabled).apply()
@@ -88,6 +124,43 @@ class NativeSettingsModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun pickLevel(charge: Boolean, current: Int, promise: Promise) {
+        val levels = if (charge) (60..100 step 5).toList() else (5..50).toList()
+        choose(if (charge) "Full charge alarm" else "Low battery", levels, levels.map { "$it%" }, current, promise)
+    }
+
+    @ReactMethod
+    fun pauseAlarms(minutes: Int) {
+        val length = minutes.coerceIn(1, 7 * 1440)
+        val until = System.currentTimeMillis() + length * 60_000L
+        prefs().edit().putLong(NativeBatteryMonitorService.KEY_PAUSE_UNTIL, until)
+            .putInt(NativeBatteryMonitorService.KEY_PAUSE_MINUTES, length).apply()
+        Wakeups.at(reactApplicationContext, Wakeups.PAUSE, until)
+        NativeBatteryMonitorService.recheck(reactApplicationContext)
+    }
+
+    /** Adds minutes to a running snooze, up to 24 hours from now. */
+    @ReactMethod
+    fun extendPause(minutes: Int) {
+        val now = System.currentTimeMillis()
+        val current = NativeBatteryMonitorService.pausedUntil(prefs())
+        if (current <= now || minutes <= 0) return
+        val until = minOf(current + minutes * 60_000L, now + 1440 * 60_000L)
+        val length = prefs().getInt(NativeBatteryMonitorService.KEY_PAUSE_MINUTES, 0)
+        prefs().edit().putLong(NativeBatteryMonitorService.KEY_PAUSE_UNTIL, until)
+            .putInt(NativeBatteryMonitorService.KEY_PAUSE_MINUTES, if (length > 0) length + minutes else 0).apply()
+        Wakeups.at(reactApplicationContext, Wakeups.PAUSE, until)
+        NativeBatteryMonitorService.recheck(reactApplicationContext)
+    }
+
+    @ReactMethod
+    fun resumeAlarms() {
+        prefs().edit().remove(NativeBatteryMonitorService.KEY_PAUSE_UNTIL)
+            .remove(NativeBatteryMonitorService.KEY_PAUSE_MINUTES).apply()
+        Wakeups.cancel(reactApplicationContext, Wakeups.PAUSE)
+        NativeBatteryMonitorService.recheck(reactApplicationContext)
+    }
+
+    private fun choose(title: String, values: List<Int>, names: List<String>, current: Int?, promise: Promise) {
         val activity = reactApplicationContext.currentActivity ?: return promise.resolve(null)
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) {
@@ -100,10 +173,10 @@ class NativeSettingsModule(reactContext: ReactApplicationContext) :
                 settled = true
                 promise.resolve(value)
             }
-            val levels = if (charge) (60..100 step 5).toList() else (5..50).toList()
-            val labels = levels.map { "$it%" }.toTypedArray()
+            val levels = values
+            val labels = names.toTypedArray()
             android.app.AlertDialog.Builder(activity)
-                .setTitle(if (charge) "Full charge alarm" else "Low battery")
+                .setTitle(title)
                 .setSingleChoiceItems(labels, levels.indexOf(current)) { dialog, index ->
                     settle(levels[index])
                     dialog.dismiss()
@@ -141,16 +214,25 @@ class NativeSettingsModule(reactContext: ReactApplicationContext) :
         val prefs = prefs()
         promise.resolve(com.facebook.react.bridge.Arguments.createMap().apply {
             putBoolean("quiet", QuietHours.isInQuietHours(prefs))
+            if (prefs.contains(NativeBatteryMonitorService.KEY_MONITORING_ENABLED)) {
+                putBoolean("monitoring", prefs.getBoolean(NativeBatteryMonitorService.KEY_MONITORING_ENABLED, true))
+            }
+            putBoolean("autoResume", prefs.getBoolean(NativeBatteryMonitorService.KEY_AUTO_RESUME, true))
+            putBoolean("quietHours", prefs.getBoolean(NativeBatteryMonitorService.KEY_QUIET_ENABLED, true))
+            putInt("pauseMinutes", prefs.getInt(NativeBatteryMonitorService.KEY_PAUSE_MINUTES, 0))
+            putDouble("paused", NativeBatteryMonitorService.pausedUntil(prefs).toDouble())
             putInt("offset", java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000)
             putBoolean("full", prefs.getBoolean(NativeBatteryMonitorService.KEY_FULL_CHARGE_ALARM_ACTIVE, false))
             putDouble("reached", prefs.getLong(NativeBatteryMonitorService.KEY_FULL_CHARGE_REACHED_AT_MS, 0).toDouble())
+            putDouble("fullUntil", prefs.getLong(NativeBatteryMonitorService.KEY_FULL_SNOOZE_UNTIL, 0)
+                .takeIf { it > System.currentTimeMillis() }?.toDouble() ?: 0.0)
             putDouble("until", prefs.getLong(NativeBatteryMonitorService.KEY_SNOOZE_UNTIL, 0).toDouble())
         })
     }
 
     @ReactMethod
-    fun respondToAlarm(full: Boolean) {
-        NativeAlarmService.respond(reactApplicationContext, full)
+    fun respondToAlarm(full: Boolean, minutes: Int) {
+        NativeAlarmService.respond(reactApplicationContext, full, minutes)
     }
 
     @ReactMethod
