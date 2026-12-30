@@ -25,18 +25,17 @@ Download the latest APK from [Releases](https://github.com/and/battery/releases)
 
 ## Build from source
 
-Requires Node.js 22+, Android SDK, and JDK 17.
+Requires the Android SDK and JDK 17.
 
 ```sh
-npm install
-npx react-native run-android
+cd android && ./gradlew installDebug
 ```
 
 See [docs/BUILDING.md](docs/BUILDING.md) for troubleshooting, release builds, and Play Store upload.
 
 ## Platform scope
 
-This project targets **Android only**. Low-battery alerting, quiet hours, full-charge handling, and alarm previews are implemented in Kotlin foreground services. An iOS tree may exist in the repo for React Native tooling but is not supported.
+This project targets **Android only**. Since version 2.0 it is written entirely in Kotlin with Jetpack Compose. Versions up to 1.8 used React Native.
 
 ## License
 

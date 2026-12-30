@@ -1,21 +1,12 @@
 # Building Battery Alert
 
-Requirements: Node.js 22+, Android SDK, JDK 17.
+Requirements: Android SDK and JDK 17. The app is plain Kotlin with Jetpack Compose.
 
 ```sh
-npm install
-npx react-native run-android
+cd android
+./gradlew installDebug        # build and install on a connected phone
+./gradlew testDebugUnitTest   # run the tests
 ```
-
-## Debug APK on a USB device
-
-A debug APK loads JavaScript from Metro on your computer. Keep `npx react-native start` running, and if the red screen says “Unable to load script”, run:
-
-```sh
-adb reverse tcp:8081 tcp:8081
-```
-
-Then reload the app. For use without a laptop, build a **release** APK (`assembleRelease`) so the bundle is embedded.
 
 ## Release APK
 
@@ -35,7 +26,7 @@ export BATTERY_ALERT_KEY_PASSWORD='…'
 cd android && ./gradlew assembleRelease
 ```
 
-The APK is written to `android/app/build/outputs/apk/release/app-release.apk`.
+The APK is written to `android/app/build/outputs/apk/release/app-release.apk`. Release builds are shrunk by R8. Keep `android/app/build/outputs/mapping/release/mapping.txt` to read crash reports.
 
 An APK signed with your key cannot update an install from [Releases](https://github.com/and/battery/releases). Uninstall that version first, which also deletes its settings.
 
@@ -71,6 +62,10 @@ bundle exec fastlane open        # open testing track (beta)
 bundle exec fastlane upload_only aab:app/build/outputs/bundle/release/app-release.aab track:internal
 ```
 
-For a custom closed track, pass its Play Console ID to `upload_only` with `track:your-track-id`. Before uploading a new build, increment `versionCode` in `android/app/build.gradle`.
+For a custom closed track, pass its Play Console ID to `upload_only` with `track:your-track-id`. Before uploading a new build, increment `versionCode` in `android/app/build.gradle.kts`.
 
 Lanes: `build_release`, `build_apk`, `internal`, `closed`, `open`, `production`, `upload_only`.
+
+## Font
+
+`android/app/src/main/assets/fonts/Archivo.ttf` is trimmed to Latin letters and the symbols the app shows. Other characters fall back to the phone's font. To add characters, trim the [original variable font](https://github.com/Omnibus-Type/Archivo) again with `pyftsubset`, and keep the `wght` and `wdth` axes and the `kern` and `rvrn` features.

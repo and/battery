@@ -60,12 +60,10 @@ class NativeBatteryMonitorService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
-        ContextCompat.registerReceiver(
-            this,
-            batteryReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        // Only Android can send these broadcasts, so "exported" is safe. Before Android 13,
+        // "not exported" makes Android withhold the first battery reading, and a phone
+        // restarted on a low battery stays silent until the battery changes.
+        ContextCompat.registerReceiver(this, batteryReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
     }
 
     private fun handleBatteryChanged(intent: Intent) {

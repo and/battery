@@ -212,10 +212,9 @@ class NativeAlarmService : Service() {
             (SNOOZE_CHOICES.filter { it > usual }.take(2).ifEmpty { listOf(30) })
                 .forEach { builder.addAction(0, snoozeLabel(it), dismissIntent(kind, it)) }
         }
-        val nm = getSystemService(NotificationManager::class.java)
         val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
             !getSystemService(android.os.PowerManager::class.java).isInteractive
-        if (locked && prefs().getBoolean(NativeBatteryMonitorService.KEY_LOCK_SCREEN, true) && (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent())) {
+        if (locked && prefs().getBoolean(NativeBatteryMonitorService.KEY_LOCK_SCREEN, true) && FullScreenAccess.allowed(this)) {
             val screen = Intent(this, AlarmActivity::class.java)
                 .putExtra(EXTRA_KIND, kind)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
